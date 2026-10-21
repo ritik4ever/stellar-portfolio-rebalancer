@@ -257,6 +257,8 @@ def _format_json(data: Any) -> str:
 def _require_client(base_url: str, api_key: Optional[str]) -> RebalancerClient:
     import requests
 
+import utils.transport
+import utils.session
     try:
         return RebalancerClient(base_url=base_url, api_key=api_key)
     except Exception as exc:
