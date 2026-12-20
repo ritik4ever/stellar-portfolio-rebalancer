@@ -319,6 +319,37 @@ with a per-user decision ledger
   reference, so the backend replays the original result instead of recording a
   duplicate. Different choices start a new decision.
 
+### Policy version bound to each decision
+
+A consent decision is for the legal bundle version the modal shows
+(`LEGAL_BUNDLE_VERSION` in `frontend/src/content/legalMetadata.ts`):
+
+- The save sends `documentText: "legal-bundle:<version>"`. The backend stores
+  its SHA-256 as `documentVersion`. Before this change, every frontend save
+  stored the hash of an empty string.
+- The decision ledger records the version (`payload.policyVersion`). An
+  interrupted save is only resumed with the same `Idempotency-Key` when the
+  choices **and** the policy version are unchanged.
+- On acknowledgement, the frontend hashes the text it sent and compares it with
+  the returned `documentVersion`:
+  - `match`: the save is committed for the version shown, and the modal continues.
+  - `mismatch`: the save is committed, but the server recorded a different
+    version. The modal says so and waits for an explicit **Continue**.
+  - `unverified`: no version came back, for example from an older backend. The
+    modal behaves as before.
+- **Policy version changing while the modal is open.** Each loaded bundle
+  publishes its version to `localStorage` (`spr:legal-bundle-version:v1`, newest
+  wins). When a newer deploy loads in another tab, an open modal in an older tab:
+  - disables **Accept and continue**;
+  - explains that it still shows the old version;
+  - offers **Reload to review version …**.
+
+  If the newer version appears while a save is in flight, the save is committed
+  for the version shown, but the modal does not continue. It asks the user to
+  reload and accept the current documents.
+- A save acknowledged after a withdrawal is still `superseded`, whatever its
+  policy version. The withdrawal remains the latest decision.
+
 ### Policy changes while the modal is open
 
 The modal binds its choices to the displayed `LEGAL_BUNDLE_VERSION` and user.
@@ -332,6 +363,9 @@ modal, mutation hooks, query cache, and decision ledger with a mutable policy
 fixture and deferred HTTP responses. It covers fresh acceptance after a policy
 change and a save acknowledged after withdrawal, including failed withdrawal
 reconciliation. No wallet, live funds, or network service is used.
+Run the focused suites from `frontend` with
+`npx vitest run --config vitest.consent.config.ts`; this uses the locked test
+dependencies and normal setup without loading the separate Storybook project.
 
 ### Pending vs committed outcome (redacted reference)
 

@@ -5,7 +5,8 @@
 
 import React, { useEffect, useRef, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
-import { LEGAL_BUNDLE_VERSION, formatLegalVersionLabel } from '../content/legalMetadata'
+import { formatLegalVersionLabel, LEGAL_BUNDLE_VERSION } from '../content/legalMetadata'
+import { compareLegalVersions, useLatestLegalVersion } from '../utils/legalPolicyVersion'
 import { useRecordConsentMutation, type ConsentSaveResult } from '../hooks/mutations/useConsentMutation'
 import { getInterruptedConsentGrant, redactConsentReference } from '../utils/consentDecision'
 
@@ -50,13 +51,22 @@ const ConsentForm: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLega
     })
     const submitting = recordConsent.isPending
 
-    const allAccepted = terms && privacy && cookies
+    // The documents in this modal are LEGAL_BUNDLE_VERSION. If a newer version
+    // is published while it is open (e.g. a new deploy loaded in another tab),
+    // accepting here would record consent to text that is no longer current.
+    const latestPolicyVersion = useLatestLegalVersion()
+    const policyOutdated = compareLegalVersions(latestPolicyVersion, LEGAL_BUNDLE_VERSION) > 0
+    // Committed, but not for a version we can show as current; needs an explicit choice.
+    const [policyNotice, setPolicyNotice] = useState<{ kind: 'outdated' | 'unverified'; message: string } | null>(null)
+
+    const allAccepted = terms && privacy && cookies && !policyOutdated
 
 
     const handleAccept = async () => {
         if (!allAccepted || submitting) return
         setError(null)
         setSupersededDetail(null)
+        setPolicyNotice(null)
         try {
             const result = (await recordConsent.mutateAsync({ analytics, marketing })) as ConsentSaveResult | undefined
             // A replaced policy form must not unlock the gate when its old save finishes.
@@ -75,6 +85,23 @@ const ConsentForm: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLega
                 return
             }
             setSaveState('committed')
+            if (outcome?.status === 'committed' && outcome.supersedingPolicyVersion) {
+                setPolicyNotice({
+                    kind: 'outdated',
+                    message: `Your consent was saved for version ${outcome.policyVersion}, but version ${outcome.supersedingPolicyVersion} was published before the save was confirmed. Reload to review and accept the current documents.`,
+                })
+                return
+            }
+            // A definite disagreement between the version shown and the version
+            // stored needs an explicit choice. A backend that returns no
+            // version ('unverified') keeps the previous behaviour.
+            if (outcome?.status === 'committed' && outcome.policyVerification === 'mismatch') {
+                setPolicyNotice({
+                    kind: 'unverified',
+                    message: `Your consent was saved, but the server recorded a different document version than the one shown (${outcome.policyVersion}). Continue, or contact support with the reference below.`,
+                })
+                return
+            }
             onAccept()
         } catch (e) {
             if (!mounted.current) return
@@ -199,6 +226,54 @@ const ConsentForm: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLega
                     </label>
                 </div>
                 
+                {policyOutdated && !policyNotice && (
+                    <div
+                        role="alert"
+                        className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-300 text-sm space-y-2"
+                        data-testid="consent-policy-outdated"
+                    >
+                        <p>
+                            Version {latestPolicyVersion} of the legal documents was published while this dialog was open.
+                            This window still shows version {LEGAL_BUNDLE_VERSION}, so it cannot record your consent.
+                        </p>
+                        <button
+                            type="button"
+                            onClick={() => window.location.reload()}
+                            className="px-3 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 font-medium"
+                        >
+                            Reload to review version {latestPolicyVersion}
+                        </button>
+                    </div>
+                )}
+
+                {policyNotice && (
+                    <div
+                        role="alert"
+                        className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-300 text-sm space-y-2"
+                        data-testid="consent-policy-notice"
+                        data-kind={policyNotice.kind}
+                    >
+                        <p>{policyNotice.message}</p>
+                        {policyNotice.kind === 'outdated' ? (
+                            <button
+                                type="button"
+                                onClick={() => window.location.reload()}
+                                className="px-3 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 font-medium"
+                            >
+                                Reload to review the current documents
+                            </button>
+                        ) : (
+                            <button
+                                type="button"
+                                onClick={onAccept}
+                                className="px-3 py-1.5 rounded-md border border-amber-300 dark:border-amber-700 font-medium"
+                            >
+                                Continue
+                            </button>
+                        )}
+                    </div>
+                )}
+
                 {interruptedReference && saveState === 'idle' && (
                     <p
                         className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-300 text-sm"

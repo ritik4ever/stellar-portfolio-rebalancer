@@ -1,5 +1,5 @@
 import React from 'react'
-import { render, screen, fireEvent, cleanup, renderHook } from '@testing-library/react'
+import { render, screen, fireEvent, cleanup, renderHook, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import ConsentModal from './ConsentModal'
@@ -165,8 +165,8 @@ describe('Consent API payload integration', () => {
                 cookies: true,
                 analytics: true,
                 marketing: false,
-            }
-,
+                documentText: 'legal-bundle:2025.06.01',
+            },
             { headers: { 'Idempotency-Key': expect.stringMatching(/^consent-/) } }
         )
 
@@ -181,8 +181,8 @@ describe('Consent API payload integration', () => {
                 cookies: true,
                 analytics: false,
                 marketing: true,
-            }
-,
+                documentText: 'legal-bundle:2025.06.01',
+            },
             { headers: { 'Idempotency-Key': expect.stringMatching(/^consent-/) } }
         )
 
@@ -197,8 +197,8 @@ describe('Consent API payload integration', () => {
                 cookies: true,
                 analytics: true,
                 marketing: true,
-            }
-,
+                documentText: 'legal-bundle:2025.06.01',
+            },
             { headers: { 'Idempotency-Key': expect.stringMatching(/^consent-/) } }
         )
 
@@ -213,8 +213,8 @@ describe('Consent API payload integration', () => {
                 cookies: true,
                 analytics: false,
                 marketing: false,
-            }
-,
+                documentText: 'legal-bundle:2025.06.01',
+            },
             { headers: { 'Idempotency-Key': expect.stringMatching(/^consent-/) } }
         )
     })
@@ -241,7 +241,7 @@ describe('Consent API payload integration', () => {
 
         // Simulate a reload mid-save: identical choices resume the same key.
         const { beginConsentDecision } = await import('../utils/consentDecision')
-        const interrupted = beginConsentDecision('user-789', 'grant', { analytics: false, marketing: true })
+        const interrupted = beginConsentDecision('user-789', 'grant', { analytics: false, marketing: true, policyVersion: '2025.06.01' })
         await result.current.mutateAsync({ analytics: false, marketing: true })
         expect((postSpy.mock.calls[2][2] as any).headers['Idempotency-Key']).toBe(interrupted.requestRef)
     })
@@ -349,3 +349,118 @@ describe('ConsentModal save outcome', () => {
         expect(notice.textContent).not.toContain(pending.requestRef)
     })
 })
+
+describe('Consent policy version invariants', () => {
+    const onAccept = vi.fn()
+
+    beforeEach(() => {
+        localStorage.clear()
+        vi.clearAllMocks()
+    })
+    afterEach(() => {
+        cleanup()
+        localStorage.clear()
+        vi.restoreAllMocks()
+    })
+
+    function checkRequired() {
+        const checkboxes = screen.getAllByRole('checkbox')
+        fireEvent.click(checkboxes[0])
+        fireEvent.click(checkboxes[1])
+        fireEvent.click(checkboxes[2])
+    }
+
+    it('blocks accepting when a newer policy version is published while the modal is open', async () => {
+        // @ts-ignore
+        useRecordConsentMutation.mockReturnValue({ isPending: false, mutateAsync: vi.fn() })
+        const { LEGAL_VERSION_STORAGE_KEY } = await import('../utils/legalPolicyVersion')
+        render(<ConsentModal userId="user1" onAccept={onAccept} onOpenLegal={vi.fn()} />)
+        checkRequired()
+        expect(screen.getByRole('button', { name: /accept and continue/i })).toBeEnabled()
+
+        act(() => {
+            localStorage.setItem(LEGAL_VERSION_STORAGE_KEY, '2099.01.01')
+            window.dispatchEvent(new StorageEvent('storage', { key: LEGAL_VERSION_STORAGE_KEY }))
+        })
+
+        expect(screen.getByTestId('consent-policy-outdated')).toHaveTextContent(/Version 2099\.01\.01.*still shows version 2025\.06\.01/)
+        expect(screen.getByRole('button', { name: /accept and continue/i })).toBeDisabled()
+    })
+
+    it('does not continue when the policy changed before the save was confirmed', async () => {
+        // @ts-ignore
+        useRecordConsentMutation.mockReturnValue({
+            isPending: false,
+            mutateAsync: vi.fn().mockResolvedValue({
+                decision: { status: 'committed', reference: 'consent-aa11…bb22', version: 1, policyVersion: '2025.06.01', policyVerification: 'match', supersedingPolicyVersion: '2099.01.01' },
+            }),
+        })
+        render(<ConsentModal userId="user1" onAccept={onAccept} onOpenLegal={vi.fn()} />)
+        checkRequired()
+        fireEvent.click(screen.getByRole('button', { name: /accept and continue/i }))
+
+        const notice = await screen.findByTestId('consent-policy-notice')
+        expect(notice).toHaveAttribute('data-kind', 'outdated')
+        expect(notice).toHaveTextContent(/saved for version 2025\.06\.01, but version 2099\.01\.01/)
+        expect(onAccept).not.toHaveBeenCalled()
+    })
+
+    it('asks for an explicit choice when the stored document version does not match the one shown', async () => {
+        // @ts-ignore
+        useRecordConsentMutation.mockReturnValue({
+            isPending: false,
+            mutateAsync: vi.fn().mockResolvedValue({
+                decision: { status: 'committed', reference: 'consent-cc33…dd44', version: 1, policyVersion: '2025.06.01', policyVerification: 'mismatch', supersedingPolicyVersion: null },
+            }),
+        })
+        render(<ConsentModal userId="user1" onAccept={onAccept} onOpenLegal={vi.fn()} />)
+        checkRequired()
+        fireEvent.click(screen.getByRole('button', { name: /accept and continue/i }))
+
+        expect(await screen.findByTestId('consent-policy-notice')).toHaveTextContent(/different document version/)
+        expect(onAccept).not.toHaveBeenCalled()
+        fireEvent.click(screen.getByRole('button', { name: /^continue$/i }))
+        expect(onAccept).toHaveBeenCalledTimes(1)
+    })
+
+    it('verifies the stored version and records the shown policy version with the decision', async () => {
+        const { createHash } = await import('node:crypto')
+        const stored = createHash('sha256').update('legal-bundle:2025.06.01', 'utf8').digest('hex')
+        vi.spyOn(api, 'post').mockResolvedValue({ accepted: true, documentVersion: stored } as any)
+        const actual = await vi.importActual<typeof import('../hooks/mutations/useConsentMutation')>('../hooks/mutations/useConsentMutation')
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        const { result } = renderHook(() => actual.useRecordConsentMutation('user-policy'), {
+            wrapper: ({ children }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        })
+
+        const saved = await result.current.mutateAsync({ analytics: false, marketing: false })
+        expect(saved.decision).toMatchObject({ status: 'committed', policyVersion: '2025.06.01', policyVerification: 'match', supersedingPolicyVersion: null })
+        const { loadConsentDecision } = await import('../utils/consentDecision')
+        expect(loadConsentDecision('user-policy')).toMatchObject({ state: 'committed', payload: { policyVersion: '2025.06.01' } })
+    })
+
+    it('keeps the withdrawal as the latest decision when a save for the shown version is acknowledged afterwards', async () => {
+        let resolveSave!: (value: unknown) => void
+        vi.spyOn(api, 'post').mockImplementation((endpoint: string) => {
+            if (endpoint === ENDPOINTS.CONSENT_RECORD) return new Promise((resolve) => { resolveSave = resolve }) as any
+            return Promise.resolve({ accepted: false }) as any
+        })
+        vi.spyOn(api, 'delete').mockResolvedValue({ message: 'deleted' } as any)
+        const actual = await vi.importActual<typeof import('../hooks/mutations/useConsentMutation')>('../hooks/mutations/useConsentMutation')
+        const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } })
+        const wrapper = ({ children }: { children: React.ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+        const { result: save } = renderHook(() => actual.useRecordConsentMutation('user-order'), { wrapper })
+        const { result: revoke } = renderHook(() => actual.useRevokeConsentMutation('user-order'), { wrapper })
+
+        const pending = save.current.mutateAsync({ analytics: true, marketing: false })
+        await vi.waitFor(() => expect(resolveSave).toBeTypeOf('function'))
+        await revoke.current.mutateAsync()
+        resolveSave({ accepted: true, documentVersion: 'whatever' })
+
+        expect((await pending).decision.status).toBe('superseded')
+        const { loadConsentDecision } = await import('../utils/consentDecision')
+        expect(loadConsentDecision('user-order')).toMatchObject({ kind: 'withdraw', state: 'committed' })
+        expect(queryClient.getQueryData(actual.consentKeys.status('user-order'))).toEqual({ accepted: false })
+    })
+})
+

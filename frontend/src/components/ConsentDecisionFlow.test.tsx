@@ -92,10 +92,10 @@ describe('consent decisions through the gate, mutations, and ledger', () => {
         await waitFor(() => expect(onAccept).toHaveBeenCalledTimes(1))
         expect(api.post).toHaveBeenCalledWith(ENDPOINTS.CONSENT_RECORD, {
             userId: USER, terms: true, privacy: true, cookies: true,
-            analytics: false, marketing: true,
+            analytics: false, marketing: true, documentText: 'legal-bundle:2025.07.01',
         }, { headers: { 'Idempotency-Key': expect.any(String) } })
         expect(loadConsentDecision(USER)).toMatchObject({
-            kind: 'grant', state: 'committed', payload: { analytics: false, marketing: true },
+            kind: 'grant', state: 'committed', payload: { analytics: false, marketing: true, policyVersion: '2025.07.01' },
         })
         expect(client.getQueryData(consentKeys.status(USER))).toEqual({ accepted: true })
         expect(screen.getByTestId('consent-save-status')).toHaveAttribute('data-state', 'committed')
