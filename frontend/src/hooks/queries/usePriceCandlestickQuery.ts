@@ -83,6 +83,22 @@ export function aggregateCandles(
     return Array.from(buckets.values()).sort((a, b) => a.time - b.time)
 }
 
+// ── response validation ────────────────────────────────────────────────────────
+
+/** Maps an interval string from the API ("1h", "1H", "1d" …) to the UI interval, or null. */
+export function normalizeResponseInterval(raw: unknown): CandlestickInterval | null {
+    if (typeof raw !== 'string') return null
+    const upper = raw.trim().toUpperCase()
+    return upper === '1H' || upper === '1D' || upper === '1W' ? upper : null
+}
+
+export class CandlestickIntervalMismatchError extends Error {
+    constructor(requested: CandlestickInterval, received: string) {
+        super(`Price service returned ${received} candles for a ${requested} request; not displaying them.`)
+        this.name = 'CandlestickIntervalMismatchError'
+    }
+}
+
 // ── hook ───────────────────────────────────────────────────────────────────────
 
 export function usePriceCandlestick(
@@ -96,6 +112,14 @@ export function usePriceCandlestick(
                 ENDPOINTS.PRICE_CHART(asset!),
                 { interval: INTERVAL_PARAMS[interval] }
             )
+            // A response labelled with a different interval (e.g. an older batch
+            // served after a range switch) must not be shown as this interval.
+            if (raw?.interval !== undefined && raw?.interval !== null) {
+                const received = normalizeResponseInterval(raw.interval)
+                if (received !== interval) {
+                    throw new CandlestickIntervalMismatchError(interval, String(raw.interval))
+                }
+            }
             // Normalise: ensure time is ms, sort ascending
             const candles: OHLCVCandle[] = (raw.candles ?? [])
                 .map((c: any) => ({
@@ -109,7 +133,7 @@ export function usePriceCandlestick(
                 .filter((c) => Number.isFinite(c.time) && c.high >= c.low)
                 .sort((a, b) => a.time - b.time)
             return {
-                asset: raw.asset ?? asset!,
+                asset: asset!,
                 interval,
                 candles: aggregateCandles(candles, interval),
                 sourceTimestamp: candles[candles.length - 1]?.time,
@@ -118,7 +142,10 @@ export function usePriceCandlestick(
         enabled: !!asset,
         staleTime: 60_000,
         refetchInterval: 60_000,
-        // An old interval's candles must not appear under the new interval label.
-        // Query keys already isolate late responses to the range that requested them.
+        // Keep showing the previous result only while refetching the *same*
+        // asset and interval. After a range switch the old batch is not carried
+        // over under the new interval label.
+        placeholderData: (prev) =>
+            prev && prev.asset === asset && prev.interval === interval ? prev : undefined,
     })
 }

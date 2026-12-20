@@ -1,5 +1,13 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { api, ENDPOINTS } from '../../config/api'
+import { LEGAL_BUNDLE_VERSION } from '../../content/legalMetadata'
+import {
+    compareLegalVersions,
+    getLatestKnownLegalVersion,
+    legalDocumentText,
+    verifyStoredDocumentVersion,
+    type PolicyVersionVerification,
+} from '../../utils/legalPolicyVersion'
 import {
     acknowledgeConsentDecision,
     beginConsentDecision,
@@ -35,7 +43,17 @@ type ConsentMutationContext = {
  * backend saw) that users and operators can quote to tell the two apart.
  */
 export type ConsentSaveOutcome =
-    | { status: 'committed'; reference: string; version: number }
+    | {
+        status: 'committed'
+        reference: string
+        version: number
+        /** Legal bundle version the user saw and the save was sent for. */
+        policyVersion?: string
+        /** Whether the backend's stored documentVersion is the hash of that version. */
+        policyVerification?: PolicyVersionVerification
+        /** Newer legal version published before the acknowledgement arrived, if any. */
+        supersedingPolicyVersion?: string | null
+    }
     | {
         status: 'superseded'
         reference: string
@@ -55,7 +73,10 @@ export function useRecordConsentMutation(userId: string, options: RecordConsentO
     const queryClient = useQueryClient()
     const { onDecisionStarted } = options
     return useMutation({
-        mutationFn: async (variables?: { analytics?: boolean; marketing?: boolean }): Promise<ConsentSaveResult> => {
+        mutationFn: async (variables?: { analytics?: boolean; marketing?: boolean; policyVersion?: string }): Promise<ConsentSaveResult> => {
+            // The modal can only display its own bundle's documents, so that is
+            // the version being accepted unless the caller says otherwise.
+            const policyVersion = variables?.policyVersion ?? LEGAL_BUNDLE_VERSION
             const payload = {
                 analytics: variables?.analytics ?? false,
                 marketing: variables?.marketing ?? false,
@@ -63,7 +84,7 @@ export function useRecordConsentMutation(userId: string, options: RecordConsentO
             // Versioned decision: an interrupted identical save is resumed with
             // the same reference, which the backend replays instead of recording twice.
             const interrupted = getInterruptedConsentGrant(userId)
-            const decision = beginConsentDecision(userId, 'grant', payload)
+            const decision = beginConsentDecision(userId, 'grant', { ...payload, policyVersion })
             onDecisionStarted?.({
                 reference: redactConsentReference(decision.requestRef),
                 version: decision.version,
@@ -79,6 +100,8 @@ export function useRecordConsentMutation(userId: string, options: RecordConsentO
                         privacy: true,
                         cookies: true,
                         ...payload,
+                        // Backend stores sha256(documentText) as documentVersion.
+                        documentText: legalDocumentText(policyVersion),
                     },
                     { headers: { 'Idempotency-Key': decision.requestRef } },
                 )
@@ -90,7 +113,19 @@ export function useRecordConsentMutation(userId: string, options: RecordConsentO
             const ack = acknowledgeConsentDecision(userId, decision)
             const body = response && typeof response === 'object' ? (response as Record<string, unknown>) : {}
             if (ack.status === 'committed') {
-                return { ...body, decision: { status: 'committed', reference: ack.reference, version: decision.version } }
+                const policyVerification = await verifyStoredDocumentVersion(policyVersion, body.documentVersion)
+                const latestPolicy = getLatestKnownLegalVersion(policyVersion)
+                return {
+                    ...body,
+                    decision: {
+                        status: 'committed',
+                        reference: ack.reference,
+                        version: decision.version,
+                        policyVersion,
+                        policyVerification,
+                        supersedingPolicyVersion: compareLegalVersions(latestPolicy, policyVersion) > 0 ? latestPolicy : null,
+                    },
+                }
             }
             const reconciliation = ack.latest?.kind === 'withdraw'
                 ? await reassertWithdrawal(userId, ack.latest)

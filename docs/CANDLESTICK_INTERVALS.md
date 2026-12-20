@@ -20,8 +20,12 @@ Previously cached data for the selected interval can still be shown normally.
 From `frontend`, run:
 
 ```sh
-npm test -- src/components/PriceCandlestick.integration.test.tsx src/components/PriceCandlestick.test.tsx src/hooks/queries/usePriceCandlestickQuery.test.ts
+npm test -- --config vitest.candlestick.config.ts
 ```
+
+The dedicated configuration uses the normal jsdom test setup and includes the
+chart, query, and gap utility tests without loading the unrelated Storybook
+browser project.
 
 The integration test uses the real query hook, query client, Recharts time axis,
 and candle SVG shapes. It only fixes responsive dimensions for jsdom and mocks
