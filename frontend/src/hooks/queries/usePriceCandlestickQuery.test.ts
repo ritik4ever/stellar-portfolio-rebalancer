@@ -105,4 +105,29 @@ describe('usePriceCandlestick — range switches and late batches', () => {
     expect(normalizeResponseInterval('1h')).toBe('1H')
     expect(normalizeResponseInterval('5m')).toBeNull()
   })
+
+  it('attaches canonical coverage and sourceTimestamp for a missing candle in a short interval', async () => {
+    const t0 = Date.UTC(2026, 0, 5, 10, 0)
+    const HOUR = 60 * 60 * 1000
+    vi.spyOn(api, 'get').mockResolvedValue({
+      asset: 'XLM',
+      interval: '1h',
+      candles: [
+        { time: t0, open: 1, high: 2, low: 1, close: 1.5, volume: 10 },
+        // t0 + 1*HOUR is missing
+        { time: t0 + 2 * HOUR, open: 1.5, high: 2.2, low: 1.4, close: 2, volume: 12 },
+      ],
+    } as any)
+
+    const { result } = setup('1H')
+    await waitFor(() => expect(result.current.data?.interval).toBe('1H'))
+
+    expect(result.current.data?.sourceTimestamp).toBe(t0 + 2 * HOUR)
+    expect(result.current.data?.coverage?.missingCandles).toBe(1)
+    expect(result.current.data?.coverage?.largestGap).toEqual({
+      after: t0,
+      before: t0 + 2 * HOUR,
+      missing: 1,
+    })
+  })
 })

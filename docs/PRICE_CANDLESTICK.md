@@ -24,6 +24,15 @@ The chart makes this explicit instead of leaving it to interpretation:
 Expected spacing is 1 hour for **1H**, 1 day for **1D** and 7 days for **1W**, in
 UTC buckets, matching `aggregateCandles`.
 
+## Consistent consumer coverage (`summarizeCandleCoverage`)
+
+`usePriceCandlestick` attaches a canonical `coverage` summary and `sourceTimestamp`
+(computed by `summarizeCandleCoverage` in `frontend/src/utils/candleGaps.ts`) to
+every `PriceChartResponse`. All consumers — both `PriceCandlestick` and
+`CorrelationHeatmap` — read the same gap count, staleness flag, and source
+timestamp so a missing candle in a short (`1H`) or daily/weekly interval is
+surfaced consistently across views instead of being silently interpolated.
+
 ## Range switches, late responses, and restarts
 
 The selected interval is kept in `sessionStorage` (`priceCandlestickInterval`)
@@ -54,3 +63,5 @@ interval currently selected:
   mislabelled responses.
 - `frontend/src/components/PriceCandlestick.test.tsx`: visible gap, stale,
   range-switch and mismatch states.
+- `frontend/src/components/CorrelationHeatmap.test.tsx`: consistent visible gap
+  and source timestamp state in the correlation detail modal.

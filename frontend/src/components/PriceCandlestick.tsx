@@ -29,7 +29,7 @@ import { useTheme } from '../context/ThemeContext'
 import { usePriceCandlestick } from '../hooks/queries/usePriceCandlestickQuery'
 import { useRebalanceHistory } from '../hooks/queries/useHistoryQuery'
 import type { OHLCVCandle, CandlestickInterval } from '../hooks/queries/usePriceCandlestickQuery'
-import { describeCandleFreshness, findCandleGaps } from '../utils/candleGaps'
+import { summarizeCandleCoverage } from '../utils/candleGaps'
 
 // ── types ──────────────────────────────────────────────────────────────────────
 
@@ -426,10 +426,8 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
         })
         .filter(({ ts, snapped }) => snapped !== null && ts >= minTime && ts <= maxTime)
 
-    const gaps = findCandleGaps(chartData?.candles ?? [], interval)
-    const missingCandles = gaps.reduce((sum, g) => sum + g.missing, 0)
-    const largestGap = gaps.reduce<typeof gaps[number] | null>((max, g) => (!max || g.missing > max.missing ? g : max), null)
-    const freshness = describeCandleFreshness(chartData?.candles ?? [], interval)
+    const coverage = chartData?.coverage ?? summarizeCandleCoverage(chartData?.candles ?? [], interval)
+    const { gaps, missingCandles, largestGap, freshness, sourceTimestamp } = coverage
     const formatStamp = (ts: number) => new Date(ts).toLocaleString(undefined, INTERVAL_LABEL_FORMAT[interval])
 
     const lastCandle = enriched[enriched.length - 1]
@@ -496,11 +494,11 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
             {/* ── Data coverage: source timestamp, gaps, staleness ── */}
             <div className="space-y-1 text-xs" data-testid="candlestick-coverage">
                 <p className="text-gray-500 dark:text-gray-400" data-testid="candlestick-source">
-                    {freshness.latestCandleAt !== null && (
+                    {sourceTimestamp !== null && (
                         <>
                             Latest {interval} candle:{' '}
-                            <time dateTime={new Date(freshness.latestCandleAt).toISOString()}>
-                                {formatStamp(freshness.latestCandleAt)}
+                            <time dateTime={new Date(sourceTimestamp).toISOString()}>
+                                {formatStamp(sourceTimestamp)}
                             </time>
                         </>
                     )}

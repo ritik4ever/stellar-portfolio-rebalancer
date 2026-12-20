@@ -1,6 +1,7 @@
 import React, { useMemo, useState, useCallback } from 'react'
 import { Modal } from './ui/Modal'
 import { usePriceCandlestick } from '../hooks/queries/usePriceCandlestickQuery'
+import { summarizeCandleCoverage } from '../utils/candleGaps'
 
 export type CorrelationTimeRange = '7D' | '30D' | '90D'
 
@@ -90,14 +91,37 @@ const CorrelationHeatmap: React.FC<CorrelationHeatmapProps> = ({
   const [hoveredCell, setHoveredCell] = useState<HeatmapCell | null>(null)
   const [selectedPair, setSelectedPair] = useState<SelectedPair | null>(null)
 
-  const { data: candleDataA } = usePriceCandlestick(
+  const { data: candleDataA, dataUpdatedAt: updatedAtA } = usePriceCandlestick(
     selectedPair ? selectedPair.rowAsset : null,
     '1D'
   )
-  const { data: candleDataB } = usePriceCandlestick(
+  const { data: candleDataB, dataUpdatedAt: updatedAtB } = usePriceCandlestick(
     selectedPair ? selectedPair.columnAsset : null,
     '1D'
   )
+
+  const pairCoverage = useMemo(() => {
+    if (!selectedPair || !candleDataA || !candleDataB) return null
+    const covA = candleDataA.coverage ?? summarizeCandleCoverage(candleDataA.candles, candleDataA.interval)
+    const covB = candleDataB.coverage ?? summarizeCandleCoverage(candleDataB.candles, candleDataB.interval)
+    const totalMissing = covA.missingCandles + covB.missingCandles
+    const latestSourceTimestamp =
+      covA.sourceTimestamp !== null && covB.sourceTimestamp !== null
+        ? Math.min(covA.sourceTimestamp, covB.sourceTimestamp)
+        : (covA.sourceTimestamp ?? covB.sourceTimestamp)
+    const latestFetchedAt = Math.max(updatedAtA || 0, updatedAtB || 0) || null
+    return {
+      rowAsset: selectedPair.rowAsset,
+      columnAsset: selectedPair.columnAsset,
+      interval: candleDataA.interval,
+      covA,
+      covB,
+      totalMissing,
+      stale: covA.freshness.stale || covB.freshness.stale,
+      latestSourceTimestamp,
+      latestFetchedAt,
+    }
+  }, [selectedPair, candleDataA, candleDataB, updatedAtA, updatedAtB])
 
   const trendCorrelations = useMemo(() => {
     if (!candleDataA || !candleDataB) return null
@@ -257,6 +281,48 @@ const CorrelationHeatmap: React.FC<CorrelationHeatmapProps> = ({
             <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
               Historical correlation trend for <span className="font-semibold text-gray-900 dark:text-white">{selectedPair.rowAsset}</span> / <span className="font-semibold text-gray-900 dark:text-white">{selectedPair.columnAsset}</span>
             </p>
+
+            {pairCoverage && (
+              <div className="mb-4 space-y-1 text-xs" data-testid="correlation-candle-coverage">
+                {pairCoverage.latestSourceTimestamp !== null && (
+                  <p className="text-gray-500 dark:text-gray-400" data-testid="correlation-candle-source">
+                    Latest {pairCoverage.interval} candle:{' '}
+                    <time dateTime={new Date(pairCoverage.latestSourceTimestamp).toISOString()}>
+                      {new Date(pairCoverage.latestSourceTimestamp).toLocaleDateString()}
+                    </time>
+                    {pairCoverage.latestFetchedAt ? (
+                      <>
+                        {' · '}fetched{' '}
+                        <time dateTime={new Date(pairCoverage.latestFetchedAt).toISOString()}>
+                          {new Date(pairCoverage.latestFetchedAt).toLocaleTimeString()}
+                        </time>
+                      </>
+                    ) : null}
+                  </p>
+                )}
+                {pairCoverage.totalMissing > 0 && (
+                  <p
+                    role="status"
+                    className="text-amber-700 dark:text-amber-400"
+                    data-testid="correlation-candle-gaps"
+                    data-missing={pairCoverage.totalMissing}
+                  >
+                    {pairCoverage.totalMissing} {pairCoverage.interval} candle{pairCoverage.totalMissing === 1 ? '' : 's'} missing
+                    {' '}({pairCoverage.rowAsset}: {pairCoverage.covA.missingCandles}, {pairCoverage.columnAsset}: {pairCoverage.covB.missingCandles}).
+                    {' '}Gaps are left blank, not interpolated.
+                  </p>
+                )}
+                {pairCoverage.stale && (
+                  <p
+                    role="status"
+                    className="text-amber-700 dark:text-amber-400"
+                    data-testid="correlation-candle-stale"
+                  >
+                    The newest {pairCoverage.interval} candle is behind; the price source may be delayed.
+                  </p>
+                )}
+              </div>
+            )}
 
             {trendCorrelations ? (
               <div className="space-y-3">
