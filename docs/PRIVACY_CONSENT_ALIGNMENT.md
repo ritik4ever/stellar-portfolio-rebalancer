@@ -292,6 +292,44 @@ This guide ensures that privacy policy documentation, consent UI, and notificati
 
 ---
 
+## Consent Decision Versioning and Late Acknowledgements
+
+Consent saves (`POST /consent`) and withdrawals (`DELETE /user/:address/data`,
+`POST /consent/revoke`) are network round trips whose acknowledgements can
+arrive late, out of order, or after a page reload. The frontend orders them
+with a per-user decision ledger
+([`consentDecision.ts`](../frontend/src/utils/consentDecision.ts)):
+
+- Each decision (grant or withdraw) gets a monotonically increasing **version**
+  and a random **request reference**. It is stored in `localStorage` under
+  `spr:consent-decision:v1:<userId>`.
+- The reference is sent as the `Idempotency-Key` header. The backend's
+  idempotency middleware replays the first result for a repeated key, so a
+  retried or resumed save is recorded **once**. `Idempotency-Key` is in the
+  CORS allow-list for this reason.
+- Only the acknowledgement for the **latest** version may change visible
+  consent state. A save acknowledged after the user withdrew is reported as
+  `superseded`: the modal does not continue into the app, the cached status
+  stays `accepted: false`, and the withdrawal is re-sent with
+  `POST /consent/revoke` (keyed `<withdrawal reference>-reassert`). This covers
+  the case where the backend applied the stale save after the withdrawal. If that
+  re-send fails, the modal says so and asks the user to withdraw again.
+- If the page reloads mid-save, the modal shows the interrupted save as pending
+  with its reference. Accepting the **same choices** again reuses the same
+  reference, so the backend replays the original result instead of recording a
+  duplicate. Different choices start a new decision.
+
+### Pending vs committed outcome (redacted reference)
+
+The modal shows the save state with a **redacted** reference, e.g.
+`Pending · request reference consent-1a2b…9f0e`, then `Committed`,
+`Superseded by withdrawal`, or `Not saved`. A screen-reader status region
+(`data-testid="consent-save-status"`, with `data-state` and `data-reference`)
+announces the same information. The reference is random and contains no wallet
+address or other user data, so users can quote it to support. Operators can match
+its prefix and suffix against the `Idempotency-Key` recorded by the idempotency store,
+which tells a request that is still pending apart from one that committed.
+
 ## Privacy Policy Audit Checklist
 
 Use this checklist to ensure privacy policy matches implementation:

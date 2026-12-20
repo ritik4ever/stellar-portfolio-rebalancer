@@ -185,6 +185,7 @@ export const API_CONFIG = {
         TEST_COINGECKO: '/test/coingecko',
         CONSENT_STATUS: `${API_RESOURCE_ROOT}/consent/status`,
         CONSENT_RECORD: `${API_RESOURCE_ROOT}/consent`,
+        CONSENT_REVOKE: `${API_RESOURCE_ROOT}/consent/revoke`,
         USER_DATA_DELETE: (address: string) => `${API_RESOURCE_ROOT}/user/${address}/data`,
     }
 }
@@ -381,10 +382,11 @@ export const api = {
         return apiRequest<T>(url, { method: 'GET' })
     },
 
-    post: <T>(endpoint: string, data?: any): Promise<T> => {
+    post: <T>(endpoint: string, data?: any, options?: { headers?: Record<string, string> }): Promise<T> => {
         return apiRequest<T>(endpoint, {
             method: 'POST',
             body: data ? JSON.stringify(data) : undefined,
+            ...(options?.headers ? { headers: options.headers } : {}),
         })
     },
 
@@ -395,8 +397,11 @@ export const api = {
         })
     },
 
-    delete: <T>(endpoint: string): Promise<T> => {
-        return apiRequest<T>(endpoint, { method: 'DELETE' })
+    delete: <T>(endpoint: string, options?: { headers?: Record<string, string> }): Promise<T> => {
+        return apiRequest<T>(endpoint, {
+            method: 'DELETE',
+            ...(options?.headers ? { headers: options.headers } : {}),
+        })
     }
 }
 

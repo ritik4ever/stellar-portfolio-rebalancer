@@ -6,7 +6,8 @@
 import React, { useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { formatLegalVersionLabel } from '../content/legalMetadata'
-import { useRecordConsentMutation } from '../hooks/mutations/useConsentMutation'
+import { useRecordConsentMutation, type ConsentSaveResult } from '../hooks/mutations/useConsentMutation'
+import { getInterruptedConsentGrant, redactConsentReference } from '../utils/consentDecision'
 
 interface ConsentModalProps {
     userId: string
@@ -21,7 +22,22 @@ const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLeg
     const [analytics, setAnalytics] = useState(false)
     const [marketing, setMarketing] = useState(false)
     const [error, setError] = useState<string | null>(null)
-    const recordConsent = useRecordConsentMutation(userId)
+    // Redacted reference of the save in progress / last saved, so a user or
+    // operator can tell a pending save from a committed one.
+    const [saveReference, setSaveReference] = useState<string | null>(null)
+    const [saveState, setSaveState] = useState<'idle' | 'pending' | 'committed' | 'superseded' | 'failed'>('idle')
+    const [supersededDetail, setSupersededDetail] = useState<string | null>(null)
+    // A save from a previous page load that never confirmed (e.g. reload mid-save).
+    const [interruptedReference] = useState<string | null>(() => {
+        const interrupted = getInterruptedConsentGrant(userId)
+        return interrupted ? redactConsentReference(interrupted.requestRef) : null
+    })
+    const recordConsent = useRecordConsentMutation(userId, {
+        onDecisionStarted: ({ reference }) => {
+            setSaveReference(reference)
+            setSaveState('pending')
+        },
+    })
     const submitting = recordConsent.isPending
 
     const allAccepted = terms && privacy && cookies
@@ -30,10 +46,26 @@ const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLeg
     const handleAccept = async () => {
         if (!allAccepted || submitting) return
         setError(null)
+        setSupersededDetail(null)
         try {
-            await recordConsent.mutateAsync({ analytics, marketing })
+            const result = (await recordConsent.mutateAsync({ analytics, marketing })) as ConsentSaveResult | undefined
+            const outcome = result?.decision
+            if (outcome) setSaveReference(outcome.reference)
+            if (outcome?.status === 'superseded') {
+                // The save was acknowledged after consent was withdrawn: the
+                // withdrawal stands and the app must not continue as accepted.
+                setSaveState('superseded')
+                setSupersededDetail(
+                    outcome.reconciliation === 'withdrawal-reassert-failed'
+                        ? 'This save was acknowledged after you withdrew consent. We could not confirm the withdrawal with the server; please withdraw again or contact support with the reference below.'
+                        : 'This save was acknowledged after you withdrew consent, so your withdrawal still applies. Accept again if you want to continue.',
+                )
+                return
+            }
+            setSaveState('committed')
             onAccept()
         } catch (e) {
+            setSaveState('failed')
             setError(e instanceof Error ? e.message : 'Failed to save consent. Please try again.')
         }
     }
@@ -154,6 +186,44 @@ const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLeg
                     </label>
                 </div>
                 
+                {interruptedReference && saveState === 'idle' && (
+                    <p
+                        className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-300 text-sm"
+                        data-testid="consent-interrupted-save"
+                    >
+                        A previous consent save (reference <code>{interruptedReference}</code>) was not confirmed before the page closed.
+                        Accepting the same choices again completes that save without recording it twice.
+                    </p>
+                )}
+
+                {supersededDetail && (
+                    <div
+                        role="alert"
+                        className="mt-4 p-3 bg-amber-50 dark:bg-amber-900/30 border border-amber-200 dark:border-amber-800 rounded-lg text-amber-800 dark:text-amber-300 text-sm"
+                        data-testid="consent-save-superseded"
+                    >
+                        {supersededDetail}
+                    </div>
+                )}
+
+                <p
+                    className="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    data-testid="consent-save-status"
+                    data-state={saveState}
+                    data-reference={saveReference ?? undefined}
+                >
+                    {saveState === 'pending' && saveReference ? `Saving consent, reference ${saveReference}.` : ''}
+                    {saveState === 'committed' && saveReference ? `Consent saved, reference ${saveReference}.` : ''}
+                </p>
+                {saveReference && saveState !== 'idle' && (
+                    <p className="mt-3 text-xs text-gray-500 dark:text-gray-400" data-testid="consent-save-reference">
+                        {saveState === 'pending' ? 'Pending' : saveState === 'committed' ? 'Committed' : saveState === 'superseded' ? 'Superseded by withdrawal' : 'Not saved'}
+                        {' · '}request reference <code>{saveReference}</code>
+                    </p>
+                )}
+
                 {error && (
                     <div className="mt-4 p-3 bg-red-50 dark:bg-red-900/30 border border-red-200 dark:border-red-800 rounded-lg text-red-800 dark:text-red-300 text-sm flex items-center gap-2">
                         <AlertCircle className="w-4 h-4 flex-shrink-0" />
