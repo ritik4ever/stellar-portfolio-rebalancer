@@ -17,6 +17,7 @@ import PriceTicker from './PriceTicker'
 import ExportPDF from './ExportPDF'
 
 import { API_CONFIG } from '../config/api'
+import { acknowledgeConsentDecision, beginConsentDecision, failConsentDecision } from '../utils/consentDecision'
 import { marketMoversKeys } from '../hooks/queries/useMarketMoversQuery'
 import { useUserPortfolios, usePortfolioDetails, isUnavailablePortfolio, usePortfolioCostSummary, portfolioKeys } from '../hooks/queries/usePortfolioQuery'
 import { dashboardCopy } from '../content/uiCopy'
@@ -405,8 +406,17 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
     const deleteMyData = async () => {
         if (!publicKey) return
         setDeleting(true)
+        // Withdrawal is the newest consent decision: any consent save still in
+        // flight is superseded and cannot re-grant consent when it is acknowledged.
+        const withdrawal = beginConsentDecision(publicKey, 'withdraw')
         try {
-            await api.delete(ENDPOINTS.USER_DATA_DELETE(publicKey))
+            try {
+                await api.delete(ENDPOINTS.USER_DATA_DELETE(publicKey))
+            } catch (deleteError) {
+                failConsentDecision(publicKey, withdrawal)
+                throw deleteError
+            }
+            acknowledgeConsentDecision(publicKey, withdrawal)
             await authLogout(publicKey)
             StellarWallet.disconnect()
             setShowDeleteConfirm(false)
