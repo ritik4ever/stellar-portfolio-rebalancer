@@ -26,7 +26,11 @@ import {
 } from 'recharts'
 import { BarChart3, AlertCircle, RefreshCw } from 'lucide-react'
 import { useTheme } from '../context/ThemeContext'
-import { usePriceCandlestick } from '../hooks/queries/usePriceCandlestickQuery'
+import {
+    usePriceCandlestick,
+    countIntervalGaps,
+    redactPriceBatchRef,
+} from '../hooks/queries/usePriceCandlestickQuery'
 import { useRebalanceHistory } from '../hooks/queries/useHistoryQuery'
 import type { OHLCVCandle, CandlestickInterval } from '../hooks/queries/usePriceCandlestickQuery'
 
@@ -242,8 +246,38 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
         } catch { /* ignore */ }
     }, [interval])
 
-    const { data: chartData, isLoading, isError, refetch } = usePriceCandlestick(asset, interval)
+    const {
+        data: chartData,
+        isLoading,
+        isError,
+        isFetching = false,
+        isPlaceholderData = false,
+        refetch,
+    } = usePriceCandlestick(asset, interval)
     const { data: historyResult } = useRebalanceHistory(portfolioId, 1, 100)
+
+    const batchInterval: CandlestickInterval = chartData?.interval ?? interval
+    const isOlderBatch = Boolean(
+        isPlaceholderData || (chartData?.interval && chartData.interval !== interval)
+    )
+    const batchOutcome: 'pending' | 'committed' =
+        isOlderBatch || isFetching ? 'pending' : 'committed'
+
+    const intervalGapCount = useMemo(
+        () => countIntervalGaps(chartData?.candles ?? [], batchInterval),
+        [chartData, batchInterval]
+    )
+
+    const redactedBatchRef = useMemo(() => {
+        if (chartData?.requestRef) return chartData.requestRef
+        const candles = chartData?.candles ?? []
+        return redactPriceBatchRef(chartData?.requestId ?? chartData?.eventId, {
+            asset,
+            interval: batchInterval,
+            candleCount: candles.length,
+            lastCandleTime: candles[candles.length - 1]?.time,
+        })
+    }, [chartData, asset, batchInterval])
 
     const rebalanceEvents: RebalanceEvent[] = useMemo(
         () => historyResult?.history ?? [],
@@ -443,6 +477,49 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
                         </button>
                     ))}
                 </div>
+            </div>
+
+            {/* ── Batch outcome & interval gap status ── */}
+            <div
+                data-testid="candlestick-batch-outcome"
+                data-outcome={batchOutcome}
+                role="status"
+                aria-live="polite"
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-1.5 text-xs ${
+                    batchOutcome === 'pending'
+                        ? 'bg-amber-50/70 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300'
+                        : 'bg-emerald-50/60 dark:bg-emerald-900/20 border-emerald-200 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300'
+                }`}
+            >
+                <div className="flex flex-wrap items-center gap-2">
+                    <span
+                        className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-semibold ${
+                            batchOutcome === 'pending'
+                                ? 'bg-amber-200/80 dark:bg-amber-800/60 text-amber-900 dark:text-amber-200'
+                                : 'bg-emerald-200/80 dark:bg-emerald-800/60 text-emerald-900 dark:text-emerald-200'
+                        }`}
+                    >
+                        {batchOutcome === 'pending' ? 'Pending' : 'Committed'}
+                    </span>
+                    <span>
+                        {isOlderBatch
+                            ? `Showing older ${batchInterval} price batch while ${interval} loads`
+                            : isFetching
+                                ? `Refreshing ${interval} price batch`
+                                : `${interval} price batch committed`}
+                    </span>
+                    {intervalGapCount > 0 && (
+                        <span className="font-medium">
+                            · {intervalGapCount} interval {intervalGapCount === 1 ? 'gap' : 'gaps'}
+                        </span>
+                    )}
+                </div>
+                <span className="text-[11px] opacity-80">
+                    Ref:{' '}
+                    <code data-testid="candlestick-batch-ref" className="font-mono">
+                        {redactedBatchRef}
+                    </code>
+                </span>
             </div>
 
             {/* ── Chart ── */}

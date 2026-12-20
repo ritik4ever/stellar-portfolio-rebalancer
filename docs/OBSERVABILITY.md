@@ -110,6 +110,15 @@ Frontend Sentry is configured at build time through Vite env vars in [frontend/.
 
 An application error boundary captures render failures and reports them to Sentry.
 
+### Candlestick Interval Gaps & Range-Switch Outcome
+
+`PriceCandlestick` surfaces a live batch outcome bar (`data-testid="candlestick-batch-outcome"`) so operators and users can distinguish a **pending** price batch from a **committed** one:
+
+- **Pending (`data-outcome="pending"`)**: Displayed while a range switch (`1H` / `1D` / `1W`) or background refresh is in flight and the chart is temporarily showing an older placeholder price batch (`Showing older <prev> price batch while <next> loads`).
+- **Committed (`data-outcome="committed"`)**: Displayed once the active interval's price batch has finished loading (`<interval> price batch committed`).
+- **Interval gaps**: Missing buckets between consecutive candles in the active batch are counted and surfaced inline (`<N> interval gap(s)`).
+- **Redacted reference**: Every batch displays a redacted event or request reference (`Ref: ref:xxxx…yyyy` or deterministic `batch:<ASSET>:<INTERVAL>:…<hash>` when no raw request/event ID is returned) so operators can correlate an older price batch after a range switch without exposing raw tokens or request identifiers.
+
 
 
 ## Running The Stack

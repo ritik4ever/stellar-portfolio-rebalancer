@@ -19,6 +19,12 @@ export interface PriceChartResponse {
     asset: string
     interval: CandlestickInterval
     candles: OHLCVCandle[]
+    /** Optional raw request identifier from backend (redacted before display) */
+    requestId?: string
+    /** Optional raw event identifier from backend (redacted before display) */
+    eventId?: string
+    /** Redacted event or request reference safe for UI/operator display */
+    requestRef?: string
 }
 
 // ── query keys ─────────────────────────────────────────────────────────────────
@@ -40,6 +46,72 @@ export const INTERVAL_PARAMS: Record<CandlestickInterval, string> = {
 
 const HOUR_MS = 60 * 60 * 1000
 const DAY_MS = 24 * HOUR_MS
+const WEEK_MS = 7 * DAY_MS
+
+export const INTERVAL_STEP_MS: Record<CandlestickInterval, number> = {
+    '1H': HOUR_MS,
+    '1D': DAY_MS,
+    '1W': WEEK_MS,
+}
+
+/**
+ * Count missing interval buckets between consecutive sorted candles.
+ */
+export function countIntervalGaps(
+    candles: OHLCVCandle[],
+    interval: CandlestickInterval
+): number {
+    if (candles.length < 2) return 0
+    const stepMs = INTERVAL_STEP_MS[interval]
+    let gaps = 0
+    for (let i = 1; i < candles.length; i++) {
+        const delta = candles[i].time - candles[i - 1].time
+        if (delta > stepMs) {
+            gaps += Math.floor((delta - 1) / stepMs)
+        }
+    }
+    return gaps
+}
+
+/**
+ * Produce a redacted event/request reference safe for UI and operator logs.
+ * Never exposes full raw request IDs, tokens, or query parameters.
+ */
+export function redactPriceBatchRef(
+    rawRef?: string | null,
+    fallback?: {
+        asset: string
+        interval: CandlestickInterval
+        candleCount?: number
+        lastCandleTime?: number
+    }
+): string {
+    const cleaned = typeof rawRef === 'string'
+        ? rawRef.trim().split(/[?#\s]/)[0]
+        : ''
+
+    if (cleaned.length > 0) {
+        if (cleaned.length > 8) {
+            return `ref:${cleaned.slice(0, 4)}…${cleaned.slice(-4)}`
+        }
+        if (cleaned.length > 4) {
+            return `ref:${cleaned.slice(0, 2)}…${cleaned.slice(-2)}`
+        }
+        return 'ref:***'
+    }
+
+    if (fallback) {
+        const seed = `${fallback.asset}:${fallback.interval}:${fallback.candleCount ?? 0}:${fallback.lastCandleTime ?? 0}`
+        let hash = 0
+        for (let i = 0; i < seed.length; i++) {
+            hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
+        }
+        const shortHash = (hash >>> 0).toString(16).padStart(4, '0').slice(-4)
+        return `batch:${fallback.asset}:${fallback.interval}:…${shortHash}`
+    }
+
+    return 'ref:redacted'
+}
 
 function bucketStart(time: number, interval: CandlestickInterval): number {
     const date = new Date(time)
@@ -106,7 +178,18 @@ export function usePriceCandlestick(
                 }))
                 .filter((c) => Number.isFinite(c.time) && c.high >= c.low)
                 .sort((a, b) => a.time - b.time)
-            return { asset: raw.asset ?? asset!, interval, candles: aggregateCandles(candles, interval) }
+            const aggregated = aggregateCandles(candles, interval)
+            const resolvedAsset = raw.asset ?? asset!
+            const requestRef = redactPriceBatchRef(
+                raw.requestRef ?? raw.requestId ?? raw.eventId,
+                {
+                    asset: resolvedAsset,
+                    interval,
+                    candleCount: aggregated.length,
+                    lastCandleTime: aggregated[aggregated.length - 1]?.time,
+                }
+            )
+            return { asset: resolvedAsset, interval, candles: aggregated, requestRef }
         },
         enabled: !!asset,
         staleTime: 60_000,
