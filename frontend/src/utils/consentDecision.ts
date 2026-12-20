@@ -38,6 +38,8 @@ export type ConsentDecisionState = 'pending' | 'committed' | 'failed'
 export interface ConsentGrantPayload {
     analytics: boolean
     marketing: boolean
+    /** Legal bundle version shown when the user accepted. */
+    policyVersion?: string
 }
 
 export interface ConsentDecisionRecord {
@@ -149,7 +151,11 @@ export function getInterruptedConsentGrant(userId: string, now: number = Date.no
 }
 
 function samePayload(a?: ConsentGrantPayload, b?: ConsentGrantPayload): boolean {
-    return !!a && !!b && a.analytics === b.analytics && a.marketing === b.marketing
+    return !!a && !!b
+        && a.analytics === b.analytics
+        && a.marketing === b.marketing
+        // Never resume a save made for a different policy version.
+        && a.policyVersion === b.policyVersion
 }
 
 /**

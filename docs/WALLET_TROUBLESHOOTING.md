@@ -109,6 +109,20 @@ Implementation: [`networkSwitchRecovery.ts`](../frontend/src/utils/networkSwitch
 [`NetworkMismatchBanner.tsx`](../frontend/src/components/NetworkMismatchBanner.tsx),
 [`useNetworkExecutionGuard.ts`](../frontend/src/hooks/useNetworkExecutionGuard.ts).
 
+**Verification.** `frontend/src/components/NetworkMismatchRecovery.e2e.test.tsx`
+covers the full flow with deterministic fixtures in
+`frontend/src/test/fixtures/networkMismatch.ts`. The fixtures model a wallet on
+testnet, a plan quoted on mainnet, and a wallet that rejects the switch. No real
+wallet or funds are involved. The test uses the real banner, recovery store,
+execution guard, network poll and rebalance review, and asserts that:
+
+- the quote is bound to mainnet and **Confirm rebalance** is disabled after the
+  rejection, with the persisted outcome and the visible message agreeing;
+- clicking confirm anyway submits nothing;
+- an unreadable wallet network is reported as uncertain;
+- switching the wallet to mainnet by hand re-enables execution on the next
+  network poll.
+
 ## Wallet-Specific Guides
 
 ### LOBSTR

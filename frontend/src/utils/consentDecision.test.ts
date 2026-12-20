@@ -77,3 +77,13 @@ describe('redactConsentReference', () => {
         expect(redactConsentReference('consent-abc')).toBe('consent-abc')
     })
 })
+
+describe('policy version binding', () => {
+  it('never resumes an interrupted save that was made for a different policy version', () => {
+    const old = beginConsentDecision(USER, 'grant', { analytics: false, marketing: false, policyVersion: '2025.06.01' }, NOW)
+    const next = beginConsentDecision(USER, 'grant', { analytics: false, marketing: false, policyVersion: '2026.01.01' }, NOW + 1)
+    expect(next.requestRef).not.toBe(old.requestRef)
+    expect(next.version).toBe(old.version + 1)
+    expect(loadConsentDecision(USER)?.payload?.policyVersion).toBe('2026.01.01')
+  })
+})
