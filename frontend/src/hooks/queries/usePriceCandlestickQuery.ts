@@ -19,6 +19,8 @@ export interface PriceChartResponse {
     asset: string
     interval: CandlestickInterval
     candles: OHLCVCandle[]
+    /** Latest normalized source candle time, before interval bucketing (ms). */
+    sourceTimestamp?: number
 }
 
 // ── query keys ─────────────────────────────────────────────────────────────────
@@ -106,11 +108,17 @@ export function usePriceCandlestick(
                 }))
                 .filter((c) => Number.isFinite(c.time) && c.high >= c.low)
                 .sort((a, b) => a.time - b.time)
-            return { asset: raw.asset ?? asset!, interval, candles: aggregateCandles(candles, interval) }
+            return {
+                asset: raw.asset ?? asset!,
+                interval,
+                candles: aggregateCandles(candles, interval),
+                sourceTimestamp: candles[candles.length - 1]?.time,
+            }
         },
         enabled: !!asset,
         staleTime: 60_000,
         refetchInterval: 60_000,
-        placeholderData: (prev) => prev,
+        // An old interval's candles must not appear under the new interval label.
+        // Query keys already isolate late responses to the range that requested them.
     })
 }

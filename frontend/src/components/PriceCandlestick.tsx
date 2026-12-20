@@ -386,6 +386,7 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
 
     const lastCandle = enriched[enriched.length - 1]
     const lastClose = lastCandle?.close ?? 0
+    const sourceTimestamp = chartData?.sourceTimestamp ?? lastCandle?.time
     const firstCandle = enriched[0]
     const priceChangeAbs = lastCandle && firstCandle ? lastCandle.close - firstCandle.open : 0
     const priceChangePct = firstCandle?.open ? (priceChangeAbs / firstCandle.open) * 100 : 0
@@ -418,6 +419,13 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
                             ({enriched.length} candles)
                         </span>
                     </p>
+                    {sourceTimestamp !== undefined && (
+                        <p className="text-xs text-gray-500 dark:text-gray-400 mt-0.5">
+                            Latest source candle: <time dateTime={new Date(sourceTimestamp).toISOString()}>
+                                {formatTooltipDate(sourceTimestamp)}
+                            </time>
+                        </p>
+                    )}
                 </div>
 
                 {/* Interval selector */}
