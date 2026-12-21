@@ -391,8 +391,8 @@ pub fn emit_allocation_updated(
     );
 }
 
-/// Emits one `("portfolio", "rebalance_committed")` event after all token legs and
-/// portfolio state succeed. Data: `(portfolio_id, timestamp, trades, resulting_balances, total_fee_paid)`.
+/// Emits `("portfolio", "rebalance_committed")` once after all token legs and state commit.
+/// Data: `(portfolio_id, timestamp, trades, resulting_balances, total_fee_paid)`.
 pub fn emit_rebalance_committed(
     env: &Env,
     portfolio_id: u64,
@@ -403,7 +403,13 @@ pub fn emit_rebalance_committed(
 ) {
     env.events().publish(
         (symbol_short!("portfolio"), Symbol::new(env, "rebalance_committed")),
-        (portfolio_id, timestamp, trades.clone(), resulting_balances.clone(), total_fee_paid),
+        (
+            portfolio_id,
+            timestamp,
+            trades.clone(),
+            resulting_balances.clone(),
+            total_fee_paid,
+        ),
     );
 }
 
