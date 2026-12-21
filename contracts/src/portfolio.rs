@@ -339,13 +339,7 @@ pub fn emit_cooldown_override(env: &Env, portfolio_id: u64, admin: Address, time
     );
 }
 
-pub fn emit_dca_executed(
-    env: &Env,
-    portfolio_id: u64,
-    amount: i128,
-    purchases: Map<Address, i128>,
-    timestamp: u64,
-) {
+pub fn emit_dca_executed(env: &Env, portfolio_id: u64, amount: i128, purchases: Map<Address, i128>, timestamp: u64) {
     env.events().publish(
         (
             symbol_short!("portfolio"),
@@ -362,7 +356,7 @@ pub fn validate_slippage_policy_version(version: u32) -> bool {
 #[cfg(test)]
 mod rebalance_event_tests {
     use super::*;
-    use soroban_sdk::{testutils::Events, IntoVal};
+    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
 
     #[test]
     fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
