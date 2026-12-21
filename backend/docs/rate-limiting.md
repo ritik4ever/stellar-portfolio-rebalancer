@@ -138,6 +138,11 @@ The system automatically detects and alerts on suspicious patterns:
 Upstream Horizon 429 retries are recorded as provider-retry metrics and are not
 counted as client rate-limit throttles.
 
+The backend trusts one reverse-proxy hop for client IP attribution. In the
+provided Docker Compose deployment, its host port is bound to loopback so
+external clients cannot bypass the proxy and spoof `X-Forwarded-For` telemetry
+or evade IP-based limits.
+
 ### Admin Monitoring Endpoint
 
 ```

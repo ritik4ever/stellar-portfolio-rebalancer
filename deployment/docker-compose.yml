@@ -75,7 +75,7 @@ services:
       - PGPASSWORD=${PGPASSWORD:-}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379}
     ports:
-      - "3001:3001"
+      - "127.0.0.1:3001:3001"
     volumes:
       - ./logs:/app/logs
       - backend_data:/app/data
