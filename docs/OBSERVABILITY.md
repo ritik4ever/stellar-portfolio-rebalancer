@@ -565,3 +565,18 @@ the new policy to take effect.
    `336h` to `168h`) and wait one compaction cycle.
 5. If disk is critically full, stop new ingestion by scaling Promtail to 0 replicas
    while you resolve the root cause.
+
+## Dependency Monitor Alert State
+
+Dependency health probes (`reflector_oracle`, `stellar_dex`, and other monitored
+upstreams) use monotonic `(epoch, sequence)` guards in
+`backend/src/monitoring/dependencyAlertState.ts` and an epoch guard in
+`backend/src/monitoring/publicStatus.ts`:
+
+- **Stale / delayed probe protection:** Each probe is issued a `(epoch, sequence)`
+  token before execution. If a slow or pre-restart probe resolves after a newer
+  probe has already reported recovery (or after a monitor restart / cache reset),
+  its result is ignored rather than regressing state or firing a duplicate alert.
+- **Exactly-once alert transitions:** Opening and resolving alerts are tracked by
+  committed transition IDs and optional persistent snapshots so committed alert
+  state is neither dropped nor duplicated across repeated probes or restarts.
