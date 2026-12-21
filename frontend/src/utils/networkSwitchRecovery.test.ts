@@ -3,13 +3,17 @@ import {
     NETWORK_SWITCH_CHANGED_EVENT,
     NETWORK_SWITCH_RECORD_TTL_MS,
     NETWORK_SWITCH_STORAGE_KEY,
+    NetworkExecutionBlockedError,
     NetworkSwitchTimeoutError,
+    assertNetworkExecutionAllowed,
     clearNetworkSwitchRecord,
     getNetworkExecutionGuard,
+    getObservedWalletNetwork,
     loadNetworkSwitchRecord,
     reconcileNetworkSwitchRecord,
     resolveNetworkSwitchOutcome,
     saveNetworkSwitchRecord,
+    setObservedWalletNetwork,
     updateNetworkSwitchRecord,
     withNetworkSwitchTimeout,
     type NetworkSwitchRecord,
@@ -141,5 +145,58 @@ describe('withNetworkSwitchTimeout', () => {
     it('passes through answers that arrive in time', async () => {
         await expect(withNetworkSwitchTimeout(Promise.resolve('ok'), 1000)).resolves.toBe('ok')
         await expect(withNetworkSwitchTimeout(Promise.reject(new Error('User rejected')), 1000)).rejects.toThrow('User rejected')
+    })
+})
+
+describe('observed wallet network (no switch attempt)', () => {
+    afterEach(() => setObservedWalletNetwork(null))
+
+    it('blocks a mainnet quote while the network check sees a testnet wallet', () => {
+        setObservedWalletNetwork('testnet')
+        expect(getNetworkExecutionGuard('mainnet', null)).toMatchObject({
+            allowed: false,
+            reason: 'wallet-network-mismatch',
+            uncertain: false,
+            walletNetwork: 'testnet',
+            quoteNetwork: 'mainnet',
+        })
+        expect(getNetworkExecutionGuard('mainnet', null).message).toMatch(/quoted on Mainnet \(Public\), but your wallet is on Testnet/)
+    })
+
+    it('allows execution when the wallet matches the quote or its network is unknown', () => {
+        setObservedWalletNetwork('mainnet')
+        expect(getNetworkExecutionGuard('mainnet', null).allowed).toBe(true)
+        setObservedWalletNetwork('unknown')
+        expect(getObservedWalletNetwork()).toBeNull()
+        expect(getNetworkExecutionGuard('mainnet', null).allowed).toBe(true)
+        setObservedWalletNetwork(null)
+        expect(getNetworkExecutionGuard('mainnet', null).allowed).toBe(true)
+    })
+
+    it('lets a pending switch attempt keep its own, more specific reason', () => {
+        setObservedWalletNetwork('testnet')
+        expect(getNetworkExecutionGuard('mainnet', record({ outcome: 'pending' })).reason).toBe('network-switch-pending')
+    })
+
+    it('still blocks after an applied switch if the wallet moved away again', () => {
+        setObservedWalletNetwork('testnet')
+        expect(getNetworkExecutionGuard('mainnet', record({ outcome: 'applied' })).reason).toBe('wallet-network-mismatch')
+    })
+
+    it('notifies subscribers only when the observed network changes', () => {
+        const listener = vi.fn()
+        window.addEventListener(NETWORK_SWITCH_CHANGED_EVENT, listener)
+        setObservedWalletNetwork('testnet')
+        setObservedWalletNetwork('testnet')
+        setObservedWalletNetwork('mainnet')
+        window.removeEventListener(NETWORK_SWITCH_CHANGED_EVENT, listener)
+        expect(listener).toHaveBeenCalledTimes(2)
+    })
+
+    it('assertNetworkExecutionAllowed throws a typed error while blocked', () => {
+        setObservedWalletNetwork('testnet')
+        expect(() => assertNetworkExecutionAllowed('mainnet')).toThrow(NetworkExecutionBlockedError)
+        setObservedWalletNetwork('mainnet')
+        expect(() => assertNetworkExecutionAllowed('mainnet')).not.toThrow()
     })
 })

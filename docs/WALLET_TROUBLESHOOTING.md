@@ -97,12 +97,21 @@ so the banner never trusts the request result alone:
    outcome. Each attempt has an id, so an answer for an older attempt can never
    overwrite a newer one. They do not change the UI after it has gone.
 
-**Network-bound quotes.** Rebalance plans are quoted on the configured network.
+**Network-bound quotes.** Rebalance plans are quoted on the configured network
+(or on the network a plan reports in `network`), and the review states it:
+"Quoted on Mainnet (Public)." Execution is disabled whenever the wallet is
+known to be on a different network, **with or without a switch attempt**: the
+periodic wallet-network check publishes the network it detects
+(`setObservedWalletNetwork`), and the same guard is read by the rebalance
+review, the Dashboard (mismatch banner plus a note under **Review rebalance**)
+and the execute mutation, which refuses before sending any request. A wallet
+whose network cannot be read does not block execution by itself.
 While the stored outcome is `pending`, `rejected`, or `unconfirmed`, the
 rebalance review keeps **Confirm rebalance** disabled and shows why. For example,
 the wallet may be on Testnet while the plan was quoted for Mainnet, or the network
 could not be confirmed. The periodic wallet-network check clears the record as soon as the wallet
-reports the configured network, which re-enables execution. Records expire
+reports the configured network, which re-enables execution. A switch the user
+cancels in the app's confirmation dialog is not prompted again on the next check. Records expire
 after 30 minutes. Clearing site data for the app also resets them.
 
 Implementation: [`networkSwitchRecovery.ts`](../frontend/src/utils/networkSwitchRecovery.ts),
@@ -116,8 +125,9 @@ testnet, a plan quoted on mainnet, and a wallet that rejects the switch. No real
 wallet or funds are involved. The test uses the real banner, recovery store,
 execution guard, network poll and rebalance review, and asserts that:
 
-- the quote is bound to mainnet and **Confirm rebalance** is disabled after the
-  rejection, with the persisted outcome and the visible message agreeing;
+- the quote is bound to mainnet and **Confirm rebalance** is disabled while the
+  wallet is on testnet, before any switch attempt and after the rejection, with
+  the persisted outcome and the visible message agreeing;
 - clicking confirm anyway submits nothing;
 - an unreadable wallet network is reported as uncertain;
 - switching the wallet to mainnet by hand re-enables execution on the next
