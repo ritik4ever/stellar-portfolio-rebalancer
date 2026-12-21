@@ -6,6 +6,7 @@ import {
   getConfiguredNetwork,
   detectWalletNetwork,
 } from '../utils/networkDetection'
+import { reconcileNetworkSwitchRecord } from '../utils/networkSwitchRecovery'
 
 export function useNetworkDetection(): NetworkDetectionResult & {
   recheck: () => void
@@ -26,6 +27,9 @@ export function useNetworkDetection(): NetworkDetectionResult & {
       const walletType = walletManager.getWalletType() ?? undefined
       if (!walletType) return
       const detected = await detectWalletNetwork(walletType)
+      // Keep any persisted network-switch outcome in step with what the
+      // wallet reports now (clears it once the wallet is on the right network).
+      reconcileNetworkSwitchRecord(configuredNetwork, detected)
       
       setWalletNetwork((prev) => {
         if (prev === null) {
