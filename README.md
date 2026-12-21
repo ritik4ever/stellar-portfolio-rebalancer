@@ -1,7 +1,7 @@
 # Stellar Portfolio Rebalancer
  
 <p align="center">
-  <img src="https://img.shields.io/badge/Stellar-Reflector%20Protocol-blue" alt="Stellar" />
+  <img src="https://img.shields.io/badge/Stellar-Reflector%20Protocol-blue" alt="Stellar" /> 
   <img src="https://img.shields.io/badge/Soroban-Smart%20Contracts-orange" alt="Soroban" />
   <img src="https://img.shields.io/badge/Backend-Node.js%20%2F%20Express%20%2F%20TypeScript-green" alt="Backend" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
