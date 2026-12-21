@@ -122,6 +122,7 @@ Release changelog entries are generated into these sections:
 
 ## [Unreleased]
 
+- `snapshot_nav` now fails with `MissingPrice` instead of publishing an understated NAV when a held asset has no quote; document `nav_snapshot` event payload and ordering (#2533).
 - Commit Reflector quotes and asset freshness together and preserve accepted quote ledgers on cached reads (#2027).
 - Capture a stable quote snapshot per rebalance plan and return zero trades when every asset is within the configured threshold (#2042, #2044).
 
