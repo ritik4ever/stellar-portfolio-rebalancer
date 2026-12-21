@@ -4322,6 +4322,50 @@ fn test_manual_nav_snapshot() {
 }
 
 #[test]
+fn test_nav_snapshot_event_once_and_none_on_missing_price() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_with_missing_price::ReflectorWithMissingPrice);
+    let reflector = reflector_with_missing_price::ReflectorWithMissingPriceClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset, &100_0000000, &String::from_str(&env, "initial"));
+
+    // Success: exactly one nav_snapshot event matching the stored snapshot.
+    let snap = client.snapshot_nav(&pid);
+    let count = |env: &Env| {
+        all_events(env)
+            .iter()
+            .filter(|(_, topics, _)| {
+                topics.len() == 2
+                    && Symbol::try_from_val(env, &topics.get(1).unwrap()).ok()
+                        == Some(Symbol::new(env, "nav_snapshot"))
+            })
+            .count()
+    };
+    assert_eq!(count(&env), 1);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+    assert_eq!(snap.usd_nav, 100_000000000);
+
+    // Failure: missing quote for a held asset -> error, no history, no event.
+    reflector.set_missing_asset(&asset);
+    assert_eq!(
+        client.try_snapshot_nav(&pid),
+        Err(Ok(Error::MissingPrice))
+    );
+    assert_eq!(count(&env), 0);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+}
+
+#[test]
 fn test_nav_history_limit_and_eviction() {
     let env = Env::default();
     env.mock_all_auths();

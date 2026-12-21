@@ -28,6 +28,16 @@ pub fn snapshot_nav(env: &Env, portfolio_id: u64) -> Result<NavSnapshot, Error> 
         .ok_or(Error::StaleData)?;
     let reflector_client = ReflectorClient::new(env, &reflector_address);
 
+    // A held asset with no quote would be silently valued at 0 and publish an
+    // understated NAV; fail instead so no snapshot or event is committed.
+    for (asset, balance) in portfolio.current_balances.iter() {
+        if balance > 0
+            && crate::oracle::get_validated_price(env, &asset, &reflector_client).is_none()
+        {
+            return Err(Error::MissingPrice);
+        }
+    }
+
     let total_value = calculate_portfolio_value(
         env,
         &portfolio.current_balances,

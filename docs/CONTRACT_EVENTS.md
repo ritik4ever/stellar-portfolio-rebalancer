@@ -144,6 +144,14 @@ Emitted by the `update_allocations` entrypoint when a user changes a portfolio's
 - **Failure atomicity & unchanged funds:** If an update violates the target-weight invariant (under-allocation, over-allocation, zero bps asset weight) or fails authorization, the call returns `Err` and emits NO event. Any earlier committed calls (such as deposits or previous allocation updates) retain their committed events once and in original chronological order. Stored weights, current balances, and contract token funds remain unchanged.
 - **Consumer state reconstruction:** An off-chain listener or indexer decoding `old_allocations` and `new_allocations` can reconstruct both previous and committed target weights without ambiguity, verify exact 10,000 bps invariant compliance, and maintain a verifiable state history. Safe recovery after a rejected update produces a clean subsequent `alloc_upd` event referencing the preserved `old_allocations`.
 
+### `nav_snapshot` event details
+
+Topics `(portfolio, nav_snapshot)`, payload `(portfolio_id: u64, usd_nav: i128, sequence: u32, timestamp: u64)`. `usd_nav` is an integer sum of `balance * price` in USD stroops (no rounding up; each term uses checked arithmetic).
+
+- **Ordering:** published once, immediately after the snapshot is appended to `DataKey::NavHistory(portfolio_id)` (capped at 100 entries). It is emitted by `snapshot_nav` and by a committed `rebalance`; in a rebalance it precedes `rebalanced` / `rebalance_committed`.
+- **Missing price:** `snapshot_nav` returns `Error::MissingPrice` if any asset with a balance `> 0` has no valid oracle quote. No history entry and no event is written. Zero-balance assets need no quote. Previously such assets were valued at 0, publishing an understated NAV.
+- **Reconstruction:** each `nav_snapshot` event corresponds to exactly one history entry, so consumers see each committed outcome once.
+
 ## Reusable test fixtures
 
 The contract test suite emits canonical event sequences that backend integration tests can replay.
