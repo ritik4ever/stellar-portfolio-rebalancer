@@ -11,6 +11,8 @@ pub const MAX_TARGET_WEIGHT_BPS: u32 = ALLOCATION_DENOMINATOR;
 /// Strict sum invariant: all asset target weights must sum to exactly 10,000 basis points (100.00%).
 pub const TARGET_WEIGHT_SUM_BPS: u32 = ALLOCATION_DENOMINATOR;
 pub const REFLECTOR_PRICE_DECIMALS: u32 = 14;
+/// Precision of USD portfolio values, expressed in the smallest USD amount unit.
+pub const USD_AMOUNT_DECIMALS: u32 = 7;
 pub const DEFAULT_ASSET_DECIMALS: u32 = 7;
 pub const MAX_ASSET_DECIMALS: u32 = 18;
 pub const SLIPPAGE_POLICY_VERSION_V1: u32 = 1;

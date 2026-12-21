@@ -1,6 +1,7 @@
 import { useEffect, useState, useRef } from 'react'
 import { usePortfolioDetails, useRebalancePlan } from '../hooks/queries/usePortfolioQuery'
 import { useExecuteRebalanceMutation } from '../hooks/mutations/usePortfolioMutations'
+import { useNetworkExecutionGuard } from '../hooks/useNetworkExecutionGuard'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 
@@ -86,7 +87,10 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
         && planTolerance != null
         && Number.isFinite(planTolerance)
         && Math.abs(activeTolerance - planTolerance) > 1e-9
-    const canConfirm = hasTrades && confirmed && !isFetching && !isError && !inFlight && !toleranceChanged
+    // Plans are quoted on the configured network. If a wallet network switch was
+    // rejected, timed out, or could not be confirmed, execution stays disabled.
+    const networkGuard = useNetworkExecutionGuard()
+    const canConfirm = hasTrades && confirmed && !isFetching && !isError && !inFlight && !toleranceChanged && networkGuard.allowed
     const withinThreshold = boundary?.reasonCode === 'WITHIN_EVERY_THRESHOLD'
     const thresholdAmountCopy = boundary?.thresholdPercent != null && Number.isFinite(boundary.thresholdPercent)
         ? `${boundary.thresholdPercent.toFixed(2)} percentage points`
@@ -261,6 +265,20 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                             <Button variant="secondary" size="sm" onClick={() => void refreshPlan()} disabled={isFetching || inFlight}>
                                 {isFetching ? 'Refreshing…' : 'Refresh plan'}
                             </Button>
+                        </div>
+                    )}
+                    {!networkGuard.allowed && (
+                        <div
+                            role="alert"
+                            data-testid="rebalance-network-guard"
+                            data-reason={networkGuard.reason ?? undefined}
+                            data-uncertain={networkGuard.uncertain ? 'true' : 'false'}
+                            className="min-w-0 space-y-1 break-words rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                        >
+                            <p className="font-semibold">
+                                {networkGuard.uncertain ? 'Wallet network not confirmed' : 'Wallet is on a different network'}
+                            </p>
+                            <p>{networkGuard.message}</p>
                         </div>
                     )}
                     <p className="min-w-0 break-words">Maximum slippage: {plan.maxSlippagePercent}%</p>

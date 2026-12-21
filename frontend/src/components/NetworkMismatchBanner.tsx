@@ -1,6 +1,16 @@
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useEffect, useRef } from 'react'
 import { StellarNetwork, detectWalletNetwork, NETWORK_LABELS } from '../utils/networkDetection'
 import { getAdapter } from '../utils/walletAdapters'
+import {
+  NetworkSwitchOutcome,
+  clearNetworkSwitchRecord,
+  createNetworkSwitchAttemptId,
+  loadNetworkSwitchRecord,
+  resolveNetworkSwitchOutcome,
+  saveNetworkSwitchRecord,
+  updateNetworkSwitchRecord,
+  withNetworkSwitchTimeout,
+} from '../utils/networkSwitchRecovery'
 
 interface NetworkMismatchBannerProps {
   configuredNetwork: StellarNetwork
@@ -46,6 +56,26 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
   const [switching, setSwitching] = useState(false)
   const [switchError, setSwitchError] = useState<string | null>(null)
   const [switchSuccess, setSwitchSuccess] = useState(false)
+  const [outcome, setOutcome] = useState<NetworkSwitchOutcome | null>(null)
+  const [recoveredFromRestart, setRecoveredFromRestart] = useState(false)
+
+  // Guards against interrupted/late wallet answers:
+  // - inFlightRef: only one switch request at a time (no duplicate prompts).
+  // - generationRef: answers from a superseded attempt or an unmounted banner are ignored.
+  // - dismissTimerRef: the delayed dismiss is cancelled on unmount.
+  const inFlightRef = useRef(false)
+  const generationRef = useRef(0)
+  const mountedRef = useRef(true)
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      generationRef.current += 1
+      if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current)
+    }
+  }, [])
 
   const adapter = walletType ? getAdapter(walletType as any) : null
   const supportsProgrammaticSwitch = !!(adapter && 'switchNetwork' in adapter && adapter.switchNetwork)
@@ -54,33 +84,127 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
   const configuredLabel = NETWORK_LABELS[configuredNetwork] ?? configuredNetwork
   const walletLabel = walletNetwork ? NETWORK_LABELS[walletNetwork] ?? walletNetwork : 'Unknown'
 
+  const applyOutcome = useCallback((
+    resolved: Exclude<NetworkSwitchOutcome, 'pending'>,
+    requestError: string | null,
+  ) => {
+    setOutcome(resolved)
+    if (resolved === 'applied') {
+      setSwitchError(null)
+      setSwitchSuccess(true)
+      if (onDismiss) {
+        if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current)
+        dismissTimerRef.current = setTimeout(() => {
+          dismissTimerRef.current = null
+          if (mountedRef.current) onDismiss()
+        }, 500)
+      }
+      return
+    }
+    if (resolved === 'unconfirmed') {
+      setSwitchError(
+        `${requestError ? `${requestError} ` : ''}We could not confirm which network your wallet is on, so the switch may or may not have been applied. Execution stays disabled until your wallet is confirmed on ${NETWORK_LABELS[configuredNetwork] ?? configuredNetwork}.`,
+      )
+      return
+    }
+    setSwitchError(
+      requestError
+        ? `${requestError} Your wallet is still on a different network; execution stays disabled until it is switched.`
+        : 'Network switch was applied but the wallet still shows the previous network. Please check your wallet settings.',
+    )
+  }, [configuredNetwork, onDismiss])
+
+  // Restart recovery: if a switch was in flight (or unconfirmed) when the page
+  // was reloaded, re-check the wallet instead of re-sending the request.
+  useEffect(() => {
+    if (!walletType) return
+    const record = loadNetworkSwitchRecord()
+    if (!record || record.walletType !== walletType || record.targetNetwork !== configuredNetwork) return
+    if (record.outcome !== 'pending' && record.outcome !== 'unconfirmed') return
+
+    const generation = ++generationRef.current
+    setRecoveredFromRestart(true)
+    void (async () => {
+      let detected: StellarNetwork | null = null
+      try {
+        detected = await detectWalletNetwork(walletType)
+      } catch {
+        detected = null
+      }
+      if (!mountedRef.current || generation !== generationRef.current) return
+      const resolved = resolveNetworkSwitchOutcome(configuredNetwork, detected)
+      if (resolved === 'applied') {
+        clearNetworkSwitchRecord()
+      } else {
+        updateNetworkSwitchRecord(record.attemptId, { outcome: resolved, observedNetwork: detected })
+      }
+      applyOutcome(resolved, null)
+    })()
+  }, [walletType, configuredNetwork, applyOutcome])
+
   const handleSwitchNetwork = useCallback(async () => {
     if (!adapter || !adapter.switchNetwork || !walletType) return
+    if (inFlightRef.current) return
+    inFlightRef.current = true
+    const generation = ++generationRef.current
 
     setSwitching(true)
     setSwitchError(null)
     setSwitchSuccess(false)
+    setOutcome('pending')
+    setRecoveredFromRestart(false)
 
+    const attemptId = createNetworkSwitchAttemptId()
+    const startedAt = Date.now()
+    saveNetworkSwitchRecord({
+      attemptId,
+      walletType,
+      targetNetwork: configuredNetwork,
+      fromNetwork: walletNetwork,
+      observedNetwork: walletNetwork,
+      outcome: 'pending',
+      startedAt,
+      updatedAt: startedAt,
+    })
+
+    let requestError: string | null = null
     try {
       const passphrase = NETWORK_PASSPHRASES[configuredNetwork] || configuredNetwork
-      await adapter.switchNetwork(passphrase)
-
-      const detected = await detectWalletNetwork(walletType)
-      if (detected === configuredNetwork) {
-        setSwitchSuccess(true)
-        if (onDismiss) {
-          setTimeout(onDismiss, 500)
-        }
-      } else {
-        setSwitchError('Network switch was applied but the wallet still shows the previous network. Please check your wallet settings.')
-      }
+      await withNetworkSwitchTimeout(adapter.switchNetwork(passphrase))
     } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : 'Failed to switch network'
-      setSwitchError(message)
-    } finally {
-      setSwitching(false)
+      requestError = err instanceof Error ? err.message : 'Failed to switch network'
     }
-  }, [adapter, configuredNetwork, walletType, onDismiss])
+
+    // The wallet is the source of truth: a rejected or timed-out request may
+    // still have switched networks, so always re-detect before deciding.
+    let detected: StellarNetwork | null = null
+    try {
+      detected = await detectWalletNetwork(walletType)
+    } catch {
+      detected = null
+    }
+
+    // Persist the committed outcome even if the banner was dismissed or
+    // unmounted meanwhile, so a reload or the rebalance review sees it. The
+    // update is scoped to this attempt id, so it never overwrites a newer one.
+    const resolved = resolveNetworkSwitchOutcome(configuredNetwork, detected)
+    if (resolved === 'applied') {
+      if (loadNetworkSwitchRecord()?.attemptId === attemptId) clearNetworkSwitchRecord()
+    } else {
+      updateNetworkSwitchRecord(attemptId, {
+        outcome: resolved,
+        observedNetwork: detected,
+        detail: requestError ? 'request-failed' : 'network-unchanged',
+      })
+    }
+
+    inFlightRef.current = false
+    if (!mountedRef.current) return
+    setSwitching(false)
+    // Late answer for a superseded attempt: the newer attempt owns the outcome UI.
+    if (generation !== generationRef.current) return
+    applyOutcome(resolved, requestError)
+  }, [adapter, configuredNetwork, walletType, walletNetwork, applyOutcome])
 
   const configuredLabelLower = configuredLabel.toLowerCase()
   const switchLabel = configuredNetwork === 'unknown'
@@ -105,6 +229,14 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
           </p>
           <p className="text-sm text-amber-700 dark:text-amber-400 mt-1">
             Transactions will fail until the network is switched.
+          </p>
+          {recoveredFromRestart && (
+            <p className="text-sm text-amber-700 dark:text-amber-400 mt-1" data-testid="network-switch-recovered">
+              A network switch was still in progress when the page reloaded. We re-checked your wallet instead of sending the request again.
+            </p>
+          )}
+          <p className="sr-only" role="status" aria-live="polite" data-testid="network-switch-outcome" data-outcome={outcome ?? 'none'}>
+            {outcome === 'pending' ? 'Waiting for your wallet to respond to the network switch.' : ''}
           </p>
           {supportsProgrammaticSwitch ? (
             <div className="mt-3">

@@ -138,79 +138,78 @@ describe('PriceCandlestick', () => {
     expect(screen.getByText(/Failed to load price chart/)).toBeTruthy()
   })
 
-  it('marks the active interval batch as committed with a redacted reference', () => {
-    mocks.usePriceCandlestick.mockReturnValue({
-      data: {
-        asset: 'XLM',
-        interval: '1D',
-        candles: CANDLES_1D,
-        requestId: 'req_committed_batch_123456',
-      },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      isPlaceholderData: false,
-      refetch: vi.fn(),
+  describe('interval gaps and source timestamps', () => {
+    const HOUR = 3600000
+    const currentHour = () => {
+      const d = new Date()
+      d.setUTCMinutes(0, 0, 0)
+      return d.getTime()
+    }
+    const mk = (time: number) => ({ time, open: 1, high: 1.2, low: 0.9, close: 1.1, volume: 1 })
+
+    it('reports a missing candle in a short interval instead of hiding it', () => {
+      sessionStorage.setItem('priceCandlestickInterval', '1H')
+      const now = currentHour()
+      // Hours -4, -3, (missing -2), -1, 0
+      const candles = [4, 3, 1, 0].map((h) => mk(now - h * HOUR))
+      mocks.usePriceCandlestick.mockReturnValue({
+        data: { asset: 'XLM', interval: '1H', candles },
+        isLoading: false, isError: false, isFetching: false, refetch: vi.fn(), dataUpdatedAt: Date.now(),
+      })
+      render(<PriceCandlestick asset="XLM" />)
+
+      const gaps = screen.getByTestId('candlestick-gaps')
+      expect(gaps.getAttribute('data-missing')).toBe('1')
+      expect(gaps.textContent).toMatch(/1 1H candle missing/)
+      expect(gaps.textContent).toMatch(/not interpolated/)
+      expect(screen.getByTestId('candlestick-source').textContent).toMatch(/Latest 1H candle:.*fetched/)
+      expect(screen.queryByTestId('candlestick-stale')).toBeNull()
+      expect(screen.getByRole('img').getAttribute('aria-label')).toMatch(/4 candles, 1 missing/)
     })
 
-    render(<PriceCandlestick asset="XLM" />)
-
-    const outcome = screen.getByTestId('candlestick-batch-outcome')
-    expect(outcome.getAttribute('data-outcome')).toBe('committed')
-    expect(screen.getByText('Committed')).toBeTruthy()
-    expect(screen.getByText(/1D price batch committed/)).toBeTruthy()
-
-    const refEl = screen.getByTestId('candlestick-batch-ref')
-    expect(refEl.textContent).toBe('ref:req_…3456')
-    expect(refEl.textContent).not.toContain('committed_batch')
-  })
-
-  it('surfaces a pending outcome and redacted reference for an older price batch after range switch', () => {
-    render(<PriceCandlestick asset="XLM" />)
-
-    // Simulate switching from 1D to 1W while React Query holds the older 1D placeholder batch
-    mocks.usePriceCandlestick.mockReturnValue({
-      data: {
-        asset: 'XLM',
-        interval: '1D',
-        candles: CANDLES_1D,
-        requestId: 'req_older_batch_9876543210',
-      },
-      isLoading: false,
-      isError: false,
-      isFetching: true,
-      isPlaceholderData: true,
-      refetch: vi.fn(),
+    it('flags an old batch whose newest candle is behind the current interval', () => {
+      sessionStorage.setItem('priceCandlestickInterval', '1H')
+      const now = currentHour()
+      const candles = [8, 7, 6, 5].map((h) => mk(now - h * HOUR))
+      mocks.usePriceCandlestick.mockReturnValue({
+        data: { asset: 'XLM', interval: '1H', candles },
+        isLoading: false, isError: false, isFetching: false, refetch: vi.fn(),
+      })
+      render(<PriceCandlestick asset="XLM" />)
+      const stale = screen.getByTestId('candlestick-stale')
+      expect(stale.getAttribute('data-trailing-missing')).toBe('4')
+      expect(stale.textContent).toMatch(/price source may be delayed/)
     })
 
-    fireEvent.click(screen.getByText('1W'))
+    it('does not show an older 1D batch under the 1H label after a range switch', () => {
+      render(<PriceCandlestick asset="XLM" />)
+      expect(screen.getByTestId('composed-chart').getAttribute('data-candle-count')).toBe('30')
 
-    const outcome = screen.getByTestId('candlestick-batch-outcome')
-    expect(outcome.getAttribute('data-outcome')).toBe('pending')
-    expect(screen.getByText('Pending')).toBeTruthy()
-    expect(screen.getByText(/Showing older 1D price batch while 1W loads/)).toBeTruthy()
-
-    const refEl = screen.getByTestId('candlestick-batch-ref')
-    expect(refEl.textContent).toBe('ref:req_…3210')
-    expect(refEl.textContent).not.toContain('older_batch')
-  })
-
-  it('surfaces detected interval gaps in the batch outcome summary', () => {
-    const gappedCandles = [
-      { time: Date.UTC(2026, 0, 1, 0, 0), open: 0.1, high: 0.12, low: 0.09, close: 0.11, volume: 1000 },
-      { time: Date.UTC(2026, 0, 3, 0, 0), open: 0.11, high: 0.13, low: 0.1, close: 0.12, volume: 1200 },
-    ]
-    mocks.usePriceCandlestick.mockReturnValue({
-      data: { asset: 'XLM', interval: '1D', candles: gappedCandles },
-      isLoading: false,
-      isError: false,
-      isFetching: false,
-      isPlaceholderData: false,
-      refetch: vi.fn(),
+      // Switching to 1H while the hook still holds the 1D batch and is refetching.
+      mocks.usePriceCandlestick.mockReturnValue({
+        data: { asset: 'XLM', interval: '1D', candles: CANDLES_1D },
+        isLoading: false, isError: false, isFetching: true, refetch: vi.fn(),
+      })
+      fireEvent.click(screen.getByText('1H'))
+      expect(screen.queryByTestId('composed-chart')).toBeNull()
+      expect(screen.getByLabelText('Loading candlestick chart')).toBeTruthy()
     })
 
-    render(<PriceCandlestick asset="XLM" />)
+    it('reports a mismatched batch explicitly once fetching stops (e.g. after a restart)', () => {
+      sessionStorage.setItem('priceCandlestickInterval', '1H')
+      const refetch = vi.fn()
+      mocks.usePriceCandlestick.mockReturnValue({
+        data: { asset: 'XLM', interval: '1D', candles: CANDLES_1D },
+        isLoading: false, isError: false, isFetching: false, refetch,
+      })
+      render(<PriceCandlestick asset="XLM" />)
 
-    expect(screen.getByText(/1 interval gap/)).toBeTruthy()
+      expect(mocks.usePriceCandlestick).toHaveBeenLastCalledWith('XLM', '1H')
+      expect(screen.queryByTestId('composed-chart')).toBeNull()
+      expect(screen.getByTestId('candlestick-batch-mismatch').textContent).toMatch(/different range \(1D\).*not shown as 1H/)
+      fireEvent.click(screen.getByText('Load 1H candles'))
+      expect(refetch).toHaveBeenCalled()
+    })
   })
 })
+
