@@ -4284,6 +4284,75 @@ fn test_get_drift_preview_unknown_portfolio_returns_empty() {
 // ── NAV snapshot and history tests ──────────────────────────────────────────
 
 #[test]
+fn test_snapshot_nav_rejects_non_owner_with_7_decimal_and_missing_price_holdings() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id =
+        env.register_contract(None, reflector_with_missing_price::ReflectorWithMissingPrice);
+    let reflector = reflector_with_missing_price::ReflectorWithMissingPriceClient::new(
+        &env,
+        &reflector_id,
+    );
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    let attacker = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    // 7-decimal priced holding plus a second holding whose quote is missing.
+    let priced = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    let unpriced = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    let mut allocations = Map::new(&env);
+    allocations.set(priced.clone(), 5000);
+    allocations.set(unpriced.clone(), 5000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &priced, &100_0000000, &String::from_str(&env, "initial"));
+    reflector.set_missing_asset(&unpriced);
+
+    // Only the attacker signs: owner auth is absent, so the call must be rejected.
+    env.mock_auths(&[MockAuth {
+        address: &attacker,
+        invoke: &MockAuthInvoke {
+            contract: &contract_id,
+            fn_name: "snapshot_nav",
+            args: (pid,).into_val(&env),
+            sub_invokes: &[],
+        },
+    }]);
+    assert!(client.try_snapshot_nav(&pid).is_err());
+
+    // Rejected call leaves history untouched; the owner can still snapshot.
+    env.mock_all_auths();
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 0);
+    client.snapshot_nav(&pid);
+    assert_eq!(env.auths()[0].0, user);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+}
+
+#[test]
+fn test_snapshot_nav_zero_balance_asset_and_owner_auth() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+    let mut allocations = Map::new(&env);
+    let asset = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    allocations.set(asset.clone(), 10000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+
+    // No deposit: zero-balance holding values to 0 and the owner's auth is recorded.
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 0);
+    assert_eq!(env.auths()[0].0, user);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+}
+
+#[test]
 fn test_manual_nav_snapshot() {
     let env = Env::default();
     env.mock_all_auths();

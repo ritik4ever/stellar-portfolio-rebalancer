@@ -21,6 +21,9 @@ pub fn snapshot_nav(env: &Env, portfolio_id: u64) -> Result<NavSnapshot, Error> 
             .ok_or(Error::PortfolioNotFound)?
     };
 
+    // Snapshot writes history and emits an event: only the portfolio owner may trigger it.
+    portfolio.user.require_auth();
+
     let reflector_address = env
         .storage()
         .instance()

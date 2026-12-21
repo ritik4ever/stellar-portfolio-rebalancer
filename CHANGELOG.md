@@ -122,6 +122,7 @@ Release changelog entries are generated into these sections:
 
 ## [Unreleased]
 
+- Require portfolio owner authorization for `snapshot_nav`; non-owner calls are rejected and leave NAV history unchanged ([#2532](https://github.com/ritik4ever/stellar-portfolio-rebalancer/issues/2532)).
 - Commit Reflector quotes and asset freshness together and preserve accepted quote ledgers on cached reads (#2027).
 - Capture a stable quote snapshot per rebalance plan and return zero trades when every asset is within the configured threshold (#2042, #2044).
 
