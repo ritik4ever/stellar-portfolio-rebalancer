@@ -1231,14 +1231,25 @@ impl PortfolioRebalancer {
             let (oracle_price, usd_value) = if let Some(price_data) =
                 reflector_client.lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
             {
-                let val = portfolio::balance_to_value(quantity, price_data.price);
+                let decimals = portfolio
+                    .asset_decimals
+                    .get(asset.clone())
+                    .unwrap_or(DEFAULT_ASSET_DECIMALS);
+                let val = portfolio::checked_balance_to_value(
+                    quantity,
+                    price_data.price,
+                    decimals,
+                )?;
                 (price_data.price, val)
             } else {
                 (0, 0)
             };
 
             let current_pct = if total_value > 0 {
-                ((usd_value * ALLOCATION_DENOMINATOR as i128) / total_value) as u32
+                (usd_value
+                    .checked_mul(ALLOCATION_DENOMINATOR as i128)
+                    .ok_or(Error::ArithmeticOverflow)?
+                    / total_value) as u32
             } else {
                 0
             };
@@ -1426,14 +1437,19 @@ impl PortfolioRebalancer {
                         .lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
                         .unwrap();
                     let price = price_data.price;
-                    let expected_value =
-                        (total_value * target_pct as i128) / ALLOCATION_DENOMINATOR as i128;
+                    let expected_value = total_value
+                        .checked_mul(target_pct as i128)
+                        .ok_or(Error::ArithmeticOverflow)?
+                        / ALLOCATION_DENOMINATOR as i128;
                     let decimals = portfolio
                         .asset_decimals
                         .get(asset.clone())
                         .unwrap_or(DEFAULT_ASSET_DECIMALS);
+                    if price <= 0 {
+                        return Err(Error::InvalidPrice);
+                    }
                     let expected_balance =
-                        portfolio::value_to_balance(expected_value, price, decimals);
+                        portfolio::checked_value_to_balance(expected_value, price, decimals)?;
                     let actual_balance = actual_balances.get(asset.clone()).unwrap_or(0);
                     let expected_abs = if expected_balance >= 0 {
                         expected_balance
