@@ -97,6 +97,25 @@ so the banner never trusts the request result alone:
    outcome. Each attempt has an id, so an answer for an older attempt can never
    overwrite a newer one. They do not change the UI after it has gone.
 
+**Outcome and reference.** Every switch attempt shows its phase with a short
+redacted reference such as `nsw-0b9d…8f90`, derived from the attempt id:
+
+| Phase | Outcome | Banner text |
+| --- | --- | --- |
+| `pending` | request sent, no answer yet | "Pending: waiting for your wallet to respond…" |
+| `committed` | wallet re-detected on the configured network (`applied`) | "Committed: your wallet is now on …" |
+| `not_committed` | `rejected` or `unconfirmed` | "Not committed: …" |
+
+Each phase change is reported once as a `wallet_network_switch` analytics event
+and a `wallet.network` Sentry breadcrumb with the fields `ref`, `outcome`,
+`phase`, `from`, `to`, `observed`, `walletType`, and, when relevant, `reason`
+(`user-rejected`, `request-failed`, `network-unchanged`, `network-unreadable`)
+and `recovered` (the outcome of a switch interrupted by a reload). No wallet
+address, public key, full attempt id or wallet error text is sent. A user can
+quote the reference from the banner, and an operator can find the matching
+events and tell whether that switch is still pending or was committed.
+Implementation: [`networkSwitchTelemetry.ts`](../frontend/src/utils/networkSwitchTelemetry.ts).
+
 **Network-bound quotes.** Rebalance plans are quoted on the configured network
 (or on the network a plan reports in `network`), and the review states it:
 "Quoted on Mainnet (Public)." Execution is disabled whenever the wallet is

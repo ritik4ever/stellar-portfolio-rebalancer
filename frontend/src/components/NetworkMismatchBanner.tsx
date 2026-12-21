@@ -11,6 +11,13 @@ import {
   updateNetworkSwitchRecord,
   withNetworkSwitchTimeout,
 } from '../utils/networkSwitchRecovery'
+import {
+  isUserRejection,
+  networkSwitchPhase,
+  redactNetworkSwitchReference,
+  reportNetworkSwitch,
+  type NetworkSwitchReason,
+} from '../utils/networkSwitchTelemetry'
 
 interface NetworkMismatchBannerProps {
   configuredNetwork: StellarNetwork
@@ -58,6 +65,9 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
   const [switchSuccess, setSwitchSuccess] = useState(false)
   const [outcome, setOutcome] = useState<NetworkSwitchOutcome | null>(null)
   const [recoveredFromRestart, setRecoveredFromRestart] = useState(false)
+  // Attempt shown to the user; only its redacted form is ever rendered or reported.
+  const [attemptId, setAttemptId] = useState<string | null>(null)
+  const reference = redactNetworkSwitchReference(attemptId)
 
   // Guards against interrupted/late wallet answers:
   // - inFlightRef: only one switch request at a time (no duplicate prompts).
@@ -124,6 +134,7 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
 
     const generation = ++generationRef.current
     setRecoveredFromRestart(true)
+    setAttemptId(record.attemptId)
     void (async () => {
       let detected: StellarNetwork | null = null
       try {
@@ -138,6 +149,16 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
       } else {
         updateNetworkSwitchRecord(record.attemptId, { outcome: resolved, observedNetwork: detected })
       }
+      reportNetworkSwitch({
+        attemptId: record.attemptId,
+        outcome: resolved,
+        targetNetwork: record.targetNetwork,
+        fromNetwork: record.fromNetwork,
+        observedNetwork: detected,
+        walletType: record.walletType,
+        reason: resolved === 'applied' ? undefined : resolved === 'unconfirmed' ? 'network-unreadable' : 'network-unchanged',
+        recovered: true,
+      })
       applyOutcome(resolved, null)
     })()
   }, [walletType, configuredNetwork, applyOutcome])
@@ -155,6 +176,7 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
     setRecoveredFromRestart(false)
 
     const attemptId = createNetworkSwitchAttemptId()
+    setAttemptId(attemptId)
     const startedAt = Date.now()
     saveNetworkSwitchRecord({
       attemptId,
@@ -166,13 +188,23 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
       startedAt,
       updatedAt: startedAt,
     })
+    reportNetworkSwitch({
+      attemptId,
+      outcome: 'pending',
+      targetNetwork: configuredNetwork,
+      fromNetwork: walletNetwork,
+      observedNetwork: walletNetwork,
+      walletType,
+    })
 
     let requestError: string | null = null
+    let userRejected = false
     try {
       const passphrase = NETWORK_PASSPHRASES[configuredNetwork] || configuredNetwork
       await withNetworkSwitchTimeout(adapter.switchNetwork(passphrase))
     } catch (err: unknown) {
       requestError = err instanceof Error ? err.message : 'Failed to switch network'
+      userRejected = isUserRejection(err)
     }
 
     // The wallet is the source of truth: a rejected or timed-out request may
@@ -188,6 +220,11 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
     // unmounted meanwhile, so a reload or the rebalance review sees it. The
     // update is scoped to this attempt id, so it never overwrites a newer one.
     const resolved = resolveNetworkSwitchOutcome(configuredNetwork, detected)
+    const reason: NetworkSwitchReason | undefined = resolved === 'applied'
+      ? undefined
+      : requestError
+        ? (userRejected ? 'user-rejected' : 'request-failed')
+        : resolved === 'unconfirmed' ? 'network-unreadable' : 'network-unchanged'
     if (resolved === 'applied') {
       if (loadNetworkSwitchRecord()?.attemptId === attemptId) clearNetworkSwitchRecord()
     } else {
@@ -197,6 +234,16 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
         detail: requestError ? 'request-failed' : 'network-unchanged',
       })
     }
+    // Reported even if the banner is gone, so operators see every outcome.
+    reportNetworkSwitch({
+      attemptId,
+      outcome: resolved,
+      targetNetwork: configuredNetwork,
+      fromNetwork: walletNetwork,
+      observedNetwork: detected,
+      walletType,
+      reason,
+    })
 
     inFlightRef.current = false
     if (!mountedRef.current) return
@@ -211,7 +258,30 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
     ? 'Switch network'
     : `Switch to ${configuredLabelLower}`
 
-  if (switchSuccess) return null
+  if (switchSuccess) {
+    // Committed: keep a short, announced confirmation with the reference until
+    // the parent dismisses the banner.
+    return (
+      <p
+        role="status"
+        aria-live="polite"
+        data-testid="network-switch-reference"
+        data-phase="committed"
+        className="p-3 border rounded-lg text-sm bg-green-50 dark:bg-green-900/30 border-green-300 dark:border-green-700 text-green-800 dark:text-green-300"
+      >
+        Committed: your wallet is now on {configuredLabel}. Reference: <code>{reference}</code>
+      </p>
+    )
+  }
+
+  const phase = outcome ? networkSwitchPhase(outcome) : null
+  const phaseText = outcome === 'pending'
+    ? 'Pending: waiting for your wallet to respond. Execution stays disabled until the switch is committed.'
+    : outcome === 'rejected'
+      ? 'Not committed: the wallet did not switch networks.'
+      : outcome === 'unconfirmed'
+        ? 'Not committed: the wallet network could not be confirmed.'
+        : null
 
   return (
     <div
@@ -236,7 +306,7 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
             </p>
           )}
           <p className="sr-only" role="status" aria-live="polite" data-testid="network-switch-outcome" data-outcome={outcome ?? 'none'}>
-            {outcome === 'pending' ? 'Waiting for your wallet to respond to the network switch.' : ''}
+            {outcome === 'pending' ? `Waiting for your wallet to respond to the network switch. Reference ${reference}.` : ''}
           </p>
           {supportsProgrammaticSwitch ? (
             <div className="mt-3">
@@ -250,6 +320,15 @@ export const NetworkMismatchBanner: React.FC<NetworkMismatchBannerProps> = ({
               </button>
               {switchError && (
                 <p className="mt-2 text-sm text-red-600 dark:text-red-400">{switchError}</p>
+              )}
+              {phase && phaseText && (
+                <p
+                  className="mt-2 text-xs text-amber-800 dark:text-amber-300"
+                  data-testid="network-switch-reference"
+                  data-phase={phase}
+                >
+                  {phaseText} Reference: <code>{reference}</code>
+                </p>
               )}
             </div>
           ) : (
