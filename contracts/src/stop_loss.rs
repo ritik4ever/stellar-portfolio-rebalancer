@@ -61,6 +61,14 @@ pub fn get_stop_loss(
         .get(&DataKey::StopLoss(portfolio_id, asset))
 }
 
+/// Trigger rule: strictly below the configured price. A quote exactly equal to
+/// the stop price does NOT trigger; it fires only once price < stop.
+pub(crate) fn is_triggered(price: i128, stop_loss_price: i128) -> bool {
+    price < stop_loss_price
+}
+
+/// Returns at most one entry per asset (target_allocations is a Map), so each
+/// asset yields a single trigger decision per check.
 pub fn check_stop_losses(
     env: &Env,
     portfolio_id: u64,
@@ -74,7 +82,7 @@ pub fn check_stop_losses(
             if let Some(price_data) =
                 reflector_client.lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
             {
-                if price_data.price < stop_loss_price {
+                if is_triggered(price_data.price, stop_loss_price) {
                     triggered.push_back((asset.clone(), price_data.price));
                 }
             }
@@ -144,4 +152,35 @@ pub fn emit_stop_loss_triggered(
         (Symbol::new(env, "stop_loss"), Symbol::new(env, "triggered")),
         (portfolio_id, asset, current_price),
     );
+}
+
+#[cfg(all(test, feature = "testutils"))]
+mod tests {
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    #[test]
+    fn trigger_boundary_is_strict() {
+        assert!(!is_triggered(100_0000000, 100_0000000));
+        assert!(!is_triggered(100_0000001, 100_0000000));
+        assert!(is_triggered(99_9999999, 100_0000000));
+    }
+
+    #[test]
+    fn exit_is_bounded_and_conserves_allocation() {
+        let env = Env::default();
+        let (a, b, c) = (Address::generate(&env), Address::generate(&env), Address::generate(&env));
+        let mut t = Map::new(&env);
+        t.set(a.clone(), 40u32);
+        t.set(b.clone(), 30u32);
+        t.set(c.clone(), 30u32);
+        // duplicate trigger entry for `a` must free its allocation only once
+        let mut trig: Vec<(Address, i128)> = Vec::new(&env);
+        trig.push_back((a.clone(), 1));
+        trig.push_back((a.clone(), 1));
+        let adj = apply_stop_loss_adjustments(&env, &trig, &t);
+        assert_eq!(adj.get(a).unwrap(), 0);
+        let total: u32 = adj.iter().map(|(_, p)| p).sum();
+        assert_eq!(total, 100);
+    }
 }
