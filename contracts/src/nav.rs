@@ -1,7 +1,7 @@
-use crate::types::{DataKey, Error, NavSnapshot, Portfolio};
+use crate::types::{DataKey, Error, NavSnapshot, Portfolio, DEFAULT_ASSET_DECIMALS};
 use soroban_sdk::{Env, Vec, Symbol, symbol_short};
 use crate::reflector::ReflectorClient;
-use crate::portfolio::calculate_portfolio_value;
+use crate::portfolio::checked_balance_to_value;
 
 pub const MAX_NAV_SNAPSHOTS: u32 = 100;
 
@@ -28,12 +28,25 @@ pub fn snapshot_nav(env: &Env, portfolio_id: u64) -> Result<NavSnapshot, Error> 
         .ok_or(Error::StaleData)?;
     let reflector_client = ReflectorClient::new(env, &reflector_address);
 
-    let total_value = calculate_portfolio_value(
-        env,
-        &portfolio.current_balances,
-        &portfolio.asset_decimals,
-        &reflector_client,
-    )?;
+    // Unlike rebalance valuation, a NAV snapshot must never silently drop a
+    // holding: a missing/stale quote for a non-zero balance aborts with
+    // `MissingPrice` before anything is written, so history is never understated.
+    let mut total_value = 0i128;
+    for (asset, balance) in portfolio.current_balances.iter() {
+        if balance == 0 {
+            continue;
+        }
+        let decimals = portfolio
+            .asset_decimals
+            .get(asset.clone())
+            .unwrap_or(DEFAULT_ASSET_DECIMALS);
+        let price = crate::oracle::get_validated_price(env, &asset, &reflector_client)
+            .ok_or(Error::MissingPrice)?;
+        let value = checked_balance_to_value(balance, price.price, decimals)?;
+        total_value = total_value
+            .checked_add(value)
+            .ok_or(Error::ArithmeticOverflow)?;
+    }
 
     let snapshot = NavSnapshot {
         usd_nav: total_value,

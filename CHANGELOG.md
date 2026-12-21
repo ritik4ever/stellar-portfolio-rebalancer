@@ -124,6 +124,7 @@ Release changelog entries are generated into these sections:
 
 - Commit Reflector quotes and asset freshness together and preserve accepted quote ledgers on cached reads (#2027).
 - Capture a stable quote snapshot per rebalance plan and return zero trades when every asset is within the configured threshold (#2042, #2044).
+- `snapshot_nav` now fails with `Error::MissingPrice` (no history write, no event) when a non-zero holding has no valid oracle quote, instead of persisting an understated NAV (#2531).
 
 - Preserve state consistency and audit trail in Backtest price window ([#2077](https://github.com/ritik4ever/stellar-portfolio-rebalancer/issues/2077))
   - Persist backtest records (`running`, `completed`, `failed`) guaranteeing strict agreement between stored audit state and externally visible results (`includedDays`, `absentDayReasons`, `decision`, and `result`).

@@ -4322,6 +4322,39 @@ fn test_manual_nav_snapshot() {
 }
 
 #[test]
+fn test_snapshot_nav_missing_price_is_atomic() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_with_missing_price::ReflectorWithMissingPrice);
+    let reflector = reflector_with_missing_price::ReflectorWithMissingPriceClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset, &100_0000000, &String::from_str(&env, "initial"));
+
+    // Good snapshot first.
+    client.snapshot_nav(&pid);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+
+    // Quote disappears: snapshot fails and history is untouched.
+    reflector.set_missing_asset(&asset);
+    assert_eq!(client.try_snapshot_nav(&pid), Err(Ok(Error::MissingPrice)));
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 1);
+    // Balances are conserved by the failed invocation.
+    assert_eq!(
+        client.get_portfolio(&pid).current_balances.get(asset.clone()),
+        Some(100_0000000)
+    );
+}
+
+#[test]
 fn test_nav_history_limit_and_eviction() {
     let env = Env::default();
     env.mock_all_auths();
