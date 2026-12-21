@@ -252,6 +252,8 @@ impl PortfolioRebalancer {
         strategy: StrategyType,
         strategy_config: StrategyConfig,
     ) -> Result<u64, Error> {
+        strategies::validate_strategy(&strategy, &strategy_config)?;
+
         if !portfolio::validate_allocations(&target_allocations) {
             return Err(Error::InvalidAllocation);
         }
@@ -1357,9 +1359,6 @@ impl PortfolioRebalancer {
         let has_triggered = triggered.len() > 0;
         let portfolio_for_preview = if has_triggered {
             let adjusted = stop_loss::apply_stop_loss_adjustments(env, &triggered, &portfolio.target_allocations);
-            for (asset, price) in triggered.iter() {
-                stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
-            }
             let mut p = portfolio.clone();
             p.target_allocations = adjusted;
             p
@@ -1370,11 +1369,15 @@ impl PortfolioRebalancer {
         let preview = portfolio::build_rebalance_preview(env, &portfolio_for_preview, &reflector_client)?;
 
         let mut current_prices = Map::new(env);
+        let mut accepted_quotes: Map<Address, PriceData> = Map::new(env);
         for (asset, _) in portfolio.target_allocations.iter() {
             if let Some(price_data) =
                 reflector_client.lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
             {
-                current_prices.set(asset, price_data.price);
+                current_prices.set(asset.clone(), price_data.price);
+                if let Some(accepted) = oracle::validate_price_data(env, &asset, price_data) {
+                    accepted_quotes.set(asset, accepted);
+                }
             }
         }
 
@@ -1569,15 +1572,37 @@ impl PortfolioRebalancer {
         history.push(record);
         env.storage().persistent().set(&history_key, &history);
 
-        if let Some(admin) = override_admin {
-            portfolio::emit_cooldown_override(env, portfolio_id, admin, current_time);
-        }
         let snapshot = NavSnapshot {
             usd_nav: total_value,
             sequence: env.ledger().sequence(),
             timestamp: current_time,
         };
         nav::save_nav_snapshot(env, portfolio_id, &snapshot)?;
+
+        // Publish oracle decoding and stop-loss decision events only after the
+        // full outcome is committed, once per asset, so consumers can
+        // reconstruct each committed outcome exactly once.
+        for (asset, _) in portfolio.target_allocations.iter() {
+            if let Some(price_data) = accepted_quotes.get(asset.clone()) {
+                reflector::emit_price_decoded(
+                    env,
+                    portfolio_id,
+                    asset.clone(),
+                    reflector_address.clone(),
+                    env.ledger().sequence(),
+                    price_data.price,
+                    price_data.timestamp,
+                );
+            }
+        }
+        if has_triggered {
+            for (asset, price) in triggered.iter() {
+                stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
+            }
+        }
+        if let Some(admin) = override_admin {
+            portfolio::emit_cooldown_override(env, portfolio_id, admin, current_time);
+        }
 
         portfolio::emit_portfolio_rebalanced(env, portfolio_id, current_time);
         portfolio::emit_rebalance_committed(

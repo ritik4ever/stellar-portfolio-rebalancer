@@ -44,7 +44,17 @@ pub fn get_validated_price(
     reflector_client: &ReflectorClient,
 ) -> Option<PriceData> {
     let price_data = reflector_client.lastprice(&Asset::Stellar(asset.clone()))?;
+    validate_price_data(env, asset, price_data)
+}
 
+/// Apply cross-oracle validation to an already decoded Reflector quote without
+/// re-fetching it. Returns the accepted quote, or `None` when validation
+/// rejects the price.
+pub fn validate_price_data(
+    env: &Env,
+    asset: &Address,
+    price_data: PriceData,
+) -> Option<PriceData> {
     let coingecko_address: Option<Address> =
         env.storage().instance().get(&DataKey::CoinGeckoAddress);
     let oracle_config: OracleConfig = env
