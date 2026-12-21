@@ -41,6 +41,10 @@ It helps users maintain optimal asset allocation through automated rebalancing t
   Controls and chart details must remain operable at 320px and 200% text size without horizontal clipping.
 * **Demo Mode** – $10,000 simulated portfolio for testing.
 * **Trust & Transparency** – Landing page summarizes architecture, risk controls, and observability; legal documents show a fixed version and effective date.
+* **Contract Diagnostics Cache (SPR-2026-404 / #2523, SPR-2026-405 / #2524)** – The admin `GET /api/v1/contract/diagnostics` route reports the checked network, masked contract ID, and outcomes with bounded RPC timeouts.
+  Follow-up work records success, rejection, and post-refresh timeout results with result age and a redacted correlation ID, plus isolated tests for changing contract IDs.
+* **Public Share Image Boundary (SPR-2026-406 / #2525, SPR-2026-407 / #2526)** – `GET /api/v1/portfolio/share/:hash/og.png` renders only the masked public share view and honours revoked links.
+  Follow-up work validates private-balance exclusion and defines bounded retry or an explicit unknown state without duplicate writes.
 
 ---
 
