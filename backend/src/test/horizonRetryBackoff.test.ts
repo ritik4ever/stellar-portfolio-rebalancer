@@ -4,6 +4,7 @@ import {
     horizonSubmissionRetriesTotal,
     horizonSubmissionRetryDuration,
 } from '../observability/metrics.js'
+import { rateLimitMonitor } from '../services/rateLimitMonitor.js'
 
 describe('Horizon submission retry backoff (#1177)', () => {
     beforeEach(() => {
@@ -67,5 +68,19 @@ describe('Horizon submission retry backoff (#1177)', () => {
         })
 
         expect(counterSpy).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not count upstream 429 retries as client rate-limit throttles', () => {
+        const throttlesBefore = rateLimitMonitor.getMetrics().throttledRequests
+
+        for (let attempt = 0; attempt < 10; attempt++) {
+            recordHorizonSubmissionRetry({
+                statusCode: 429,
+                durationSeconds: 0.1,
+                outcome: 'failure',
+            })
+        }
+
+        expect(rateLimitMonitor.getMetrics().throttledRequests).toBe(throttlesBefore)
     })
 })

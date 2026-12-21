@@ -131,7 +131,12 @@ This approach ensures that:
 The system automatically detects and alerts on suspicious patterns:
 
 - **Medium Alert**: 50+ throttles from single IP or 25+ from single user
-- **Critical Alert**: 100+ throttles (suggests potential ban consideration)
+- **Critical Alert**: one advisory alert when a single IP or authenticated user reaches
+  100 throttles; it is not an automatic ban or account action. Further throttles do not
+  repeat the alert until metrics reset.
+
+Upstream Horizon 429 retries are recorded as provider-retry metrics and are not
+counted as client rate-limit throttles.
 
 ### Admin Monitoring Endpoint
 
