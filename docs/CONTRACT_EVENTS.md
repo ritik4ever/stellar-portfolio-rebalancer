@@ -194,3 +194,10 @@ The `test_contract_events_fixture_export` test in `contracts/src/test.rs` valida
 - `backend/src/test/contractEventSchema.test.ts` — version string parsing and mismatch behavior.
 - `contracts/src/test.rs` — Soroban integration tests and snapshot fixtures for contract calls.
 - `contracts/src/test.rs` (`test_update_allocations_success`) — Verifies `alloc_upd` event emission with correct old/new allocation maps.
+
+## Stop-loss trigger boundary
+
+- A stop-loss triggers only when the Reflector quote is **strictly below** the configured stop price (`price < stop`). A quote exactly equal to the stop price does not trigger.
+- Prices are integer token units (same scale as the oracle quote); no rounding is applied.
+- Each asset yields at most one trigger decision per rebalance check, and emits one `stop_loss`/`triggered` event `(portfolio_id, asset, price)` before the preview is built.
+- A triggered asset's target allocation is set to 0 and redistributed pro rata to the remaining assets (remainder to the last), so the total allocation is conserved. If every allocated asset triggers, nothing remains to receive the freed share and all targets become 0.
