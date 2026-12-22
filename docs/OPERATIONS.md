@@ -72,6 +72,22 @@ See `deployment/terraform/modules/elasticache/README.md` for the full failover d
 - **Heartbeat supervisor:** When a process calls `startAllWorkers()`, the runtime registers a stop-and-restart handler per worker and starts the heartbeat supervisor. A worker that misses `WORKER_SUPERVISOR_MISSED_HEARTBEATS` consecutive heartbeats (default 3, swept every `WORKER_SUPERVISOR_INTERVAL_MS`, default 30s) is restarted automatically; `WORKER_SUPERVISOR_MAX_RESTARTS` restarts per `WORKER_SUPERVISOR_RESTART_WINDOW_MS` window (defaults 3 per 5 min) bound crash loops. Set `WORKER_SUPERVISOR_ENABLED=false` to keep logging misses without restarting, and inspect `/api/v1/workers/health` for `summary.crashLooping` and per-worker supervisor state.
 - **Docker Compose:** The `backend` service runs `npm start` only. Ensure `REDIS_URL` points at the `redis` service (e.g. `redis://redis:6379`) if you expect queues to function. The optional `observability` profile runs another Node process on a separate port for observability stacks—see `deployment/docker-compose.yml`. Note that the Docker Compose configuration includes predefined resource limits (CPU and memory) for each service to guarantee reproducibility in local and preview environments. You can adjust these in a `docker-compose.override.yml` if necessary.
 
+### Shared service initialization order (SPR-2026-482)
+
+`backend/src/services/serviceContainer.ts` builds the shared singletons when the module is first imported, in this fixed order (`SERVICE_INITIALIZATION_ORDER`):
+
+1. `riskManagementService`: reads the asset registry to seed circuit breakers.
+2. `rebalanceHistoryService`: always receives the instance from step 1. A second risk instance would keep separate circuit-breaker and auto-pause state.
+3. `reflectorService`: used by the `/health/summary` dependency check. Its constructor starts the cache-metrics interval, so it goes last.
+
+If a constructor throws:
+
+- Services built before it are disposed in reverse order (the reflector's metrics interval is stopped), and services after it are never constructed.
+- No partial registry is cached. The import fails with a `ServiceInitializationError`. The error names the failing service (`service`), lists what was rolled back (`rolledBack`), and keeps the original exception as `cause`. The log line is `[SERVICE-CONTAINER] Initialization failed`.
+- Because the import fails, `main()` exits with code 1 (`[STARTUP] Fatal error: ServiceInitializationError: ...`). Recovery is a process restart through Docker, the orchestrator, or a supervisor. The restarted process builds one complete set of services. Nothing from the failed attempt stays running, so no timers or risk state are duplicated. The construction step writes nothing to the database, Redis, or queues, so a failed start cannot drop or duplicate committed rebalance history or queued jobs.
+
+`serviceContainer.initialize()` is memoized: repeated calls return the same instances. `createServiceContainer(definitions)` exposes the same rollback, retry, and `dispose()` behavior for tests and for any additional process that hosts these services.
+
 ### Docker API startup outcomes
 
 The backend container healthcheck polls `/ready`, not `/health`: `/health` only confirms that the HTTP process is responding, while `/ready` also checks the database and required subsystems. Docker reports:

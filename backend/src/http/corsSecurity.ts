@@ -12,6 +12,7 @@ const ALLOWED_HEADERS = [
     'Origin',
     'X-Requested-With',
     'X-Request-Id',
+    'Idempotency-Key',
 ] as const
 
 export function parseCorsOrigins(raw: string): string[] {
