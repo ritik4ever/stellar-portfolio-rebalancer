@@ -310,6 +310,96 @@ fn test_deposit_valid() {
 }
 
 #[test]
+fn test_maximum_safe_stroop_deposit_preserves_units_through_valuation() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|ledger| {
+        ledger.sequence_number = 1;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let amount = i64::MAX as i128;
+    let asset = create_token_and_mint(&env, &admin, &user, amount);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let portfolio_id =
+        create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+
+    client.deposit(&portfolio_id, &asset, &amount, &String::from_str(&env, ""));
+
+    let portfolio = client.get_portfolio(&portfolio_id);
+    assert_eq!(portfolio.current_balances.get(asset.clone()), Some(amount));
+    let valuation = client.get_portfolio_value_usd(&portfolio_id);
+    assert_eq!(valuation.total_usd_value, amount * 100);
+    assert_eq!(valuation.assets.get(0).unwrap().quantity, amount);
+    assert_eq!(valuation.assets.get(0).unwrap().usd_value, amount * 100);
+}
+
+#[test]
+fn test_checked_stroop_conversions_preserve_integer_units_and_reject_overflow() {
+    let price = 10i128.pow(REFLECTOR_PRICE_DECIMALS);
+    let max_stroops = i64::MAX as i128;
+    assert_eq!(
+        crate::portfolio::checked_balance_to_value(
+            max_stroops,
+            price,
+            DEFAULT_ASSET_DECIMALS
+        ),
+        Ok(max_stroops)
+    );
+    assert_eq!(
+        crate::portfolio::checked_value_to_balance(
+            max_stroops,
+            price,
+            DEFAULT_ASSET_DECIMALS
+        ),
+        Ok(max_stroops)
+    );
+
+    let integer_token_units = 10i128.pow(MAX_ASSET_DECIMALS);
+    let usd_stroops = 10i128.pow(USD_AMOUNT_DECIMALS);
+    assert_eq!(
+        crate::portfolio::checked_balance_to_value(
+            integer_token_units,
+            price,
+            MAX_ASSET_DECIMALS
+        ),
+        Ok(usd_stroops)
+    );
+    assert_eq!(
+        crate::portfolio::checked_value_to_balance(
+            usd_stroops,
+            price,
+            MAX_ASSET_DECIMALS
+        ),
+        Ok(integer_token_units)
+    );
+
+    assert_eq!(
+        crate::portfolio::checked_balance_to_value(i128::MAX, 2, DEFAULT_ASSET_DECIMALS),
+        Err(Error::ArithmeticOverflow)
+    );
+    assert_eq!(
+        crate::portfolio::checked_value_to_balance(i128::MAX, price, MAX_ASSET_DECIMALS),
+        Err(Error::ArithmeticOverflow)
+    );
+    assert_eq!(
+        crate::portfolio::checked_value_to_balance(1, 0, DEFAULT_ASSET_DECIMALS),
+        Err(Error::InvalidPrice)
+    );
+    assert_eq!(
+        crate::portfolio::checked_balance_to_value(1, price, MAX_ASSET_DECIMALS + 1),
+        Err(Error::InvalidAssetDecimals)
+    );
+}
+
+#[test]
 #[should_panic(expected = "Error(Contract, #17)")]
 fn test_deposit_invalid_amount() {
     let env = Env::default();
@@ -522,6 +612,76 @@ fn test_batch_rebalance_mixed_success_and_failure() {
     );
 
     assert_eq!(client.get_portfolio(&success_pid).last_rebalance, 15000);
+}
+
+#[test]
+fn test_batch_rebalance_conversion_overflow_preserves_state_and_balances() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| li.timestamp = 10_000);
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let amount = i128::MAX / 100_000_000_000_000i128;
+    let asset_a = create_token_and_mint(&env, &admin, &user, amount);
+    let asset_b = create_token_and_mint(&env, &admin, &user, 1);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset_a.clone(), 5_000);
+    allocations.set(asset_b.clone(), 5_000);
+    let mut asset_decimals = Map::new(&env);
+    asset_decimals.set(asset_a.clone(), 0);
+    asset_decimals.set(asset_b.clone(), MAX_ASSET_DECIMALS);
+    let portfolio_id = client.create_portfolio(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+    );
+    client.deposit(
+        &portfolio_id,
+        &asset_a,
+        &amount,
+        &String::from_str(&env, "overflow-case"),
+    );
+
+    let portfolio_before = client.get_portfolio(&portfolio_id);
+    let token_a = TokenClient::new(&env, &asset_a);
+    let token_b = TokenClient::new(&env, &asset_b);
+    let contract_balances_before = (token_a.balance(&contract_id), token_b.balance(&contract_id));
+    let user_balances_before = (token_a.balance(&user), token_b.balance(&user));
+    let last_timestamp_before = env.as_contract(&contract_id, || {
+        env.storage().instance().get::<DataKey, u64>(&DataKey::LastTimestamp)
+    });
+
+    env.ledger().with_mut(|li| li.timestamp = 15_000);
+    let results = client.batch_rebalance(&vec![&env, portfolio_id]);
+    assert_eq!(
+        results.get(0).unwrap().result,
+        BatchRebalanceResultStatus::Failed(Error::ArithmeticOverflow)
+    );
+
+    assert_eq!(
+        (token_a.balance(&contract_id), token_b.balance(&contract_id)),
+        contract_balances_before
+    );
+    assert_eq!(
+        (token_a.balance(&user), token_b.balance(&user)),
+        user_balances_before
+    );
+    assert_eq!(client.get_portfolio(&portfolio_id), portfolio_before);
+    assert_eq!(
+        env.as_contract(&contract_id, || {
+            env.storage().instance().get::<DataKey, u64>(&DataKey::LastTimestamp)
+        }),
+        last_timestamp_before
+    );
 }
 
 // ─────────────────────────────────────────────────────────────────────

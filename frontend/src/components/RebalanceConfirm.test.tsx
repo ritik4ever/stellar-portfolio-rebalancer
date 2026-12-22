@@ -312,3 +312,65 @@ describe('RebalanceConfirm — duplicate submission guard', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 })
+
+describe('RebalanceConfirm — network-bound execution guard', () => {
+  afterEach(async () => {
+    const { clearNetworkSwitchRecord } = await import('../utils/networkSwitchRecovery')
+    clearNetworkSwitchRecord()
+  })
+
+  async function persistSwitch(outcome: 'pending' | 'rejected' | 'unconfirmed', observed: 'testnet' | 'mainnet' | null) {
+    const { getConfiguredNetwork } = await import('../utils/networkDetection')
+    const { saveNetworkSwitchRecord } = await import('../utils/networkSwitchRecovery')
+    const target = getConfiguredNetwork()
+    saveNetworkSwitchRecord({
+      attemptId: `attempt-${outcome}`,
+      walletType: 'freighter',
+      targetNetwork: target,
+      fromNetwork: observed,
+      observedNetwork: observed,
+      outcome,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
+    })
+    return target
+  }
+
+  it('disables execution when the persisted switch was rejected and the wallet is on another network', async () => {
+    const target = await persistSwitch('rejected', null)
+    const { saveNetworkSwitchRecord, loadNetworkSwitchRecord } = await import('../utils/networkSwitchRecovery')
+    const other = target === 'mainnet' ? 'testnet' : 'mainnet'
+    saveNetworkSwitchRecord({ ...loadNetworkSwitchRecord()!, observedNetwork: other })
+
+    renderReview()
+    await userEvent.click(screen.getByRole('checkbox', { name: /i reviewed the planned trades/i }))
+
+    const alert = screen.getByTestId('rebalance-network-guard')
+    expect(alert).toHaveAttribute('data-reason', 'wallet-network-mismatch')
+    expect(alert).toHaveTextContent(/Execution is disabled/)
+    expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeDisabled()
+  })
+
+  it('reports uncertainty and stays disabled while the switch outcome is unconfirmed', async () => {
+    await persistSwitch('unconfirmed', null)
+    renderReview()
+    await userEvent.click(screen.getByRole('checkbox', { name: /i reviewed the planned trades/i }))
+
+    expect(screen.getByTestId('rebalance-network-guard')).toHaveAttribute('data-uncertain', 'true')
+    expect(screen.getByText(/wallet network not confirmed/i)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeDisabled()
+  })
+
+  it('re-enables execution as soon as the record is cleared (wallet confirmed on the quoted network)', async () => {
+    await persistSwitch('pending', null)
+    renderReview()
+    await userEvent.click(screen.getByRole('checkbox', { name: /i reviewed the planned trades/i }))
+    expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeDisabled()
+
+    const { clearNetworkSwitchRecord } = await import('../utils/networkSwitchRecovery')
+    act(() => clearNetworkSwitchRecord())
+
+    expect(screen.queryByTestId('rebalance-network-guard')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeEnabled()
+  })
+})

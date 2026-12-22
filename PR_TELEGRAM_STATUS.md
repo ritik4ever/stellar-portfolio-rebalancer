@@ -1,7 +1,7 @@
 # Feature: Telegram Bot /status Command
 
 ## Overview
-This PR implements the Telegram bot `/status` command for on-demand portfolio status reporting.
+This PR implements the Telegram bot `/status` command for on-demand portfolio status reporting. 
 
 ## Implementation
 

@@ -3,7 +3,7 @@ import { motion } from 'framer-motion'
 import { TrendingUp, Shield, Zap, ArrowRight, X, Layers, Activity, Lock, ChevronDown, LogOut, Wallet } from 'lucide-react'
 import ThemeToggle from './ThemeToggle'
 import { WalletSelector } from './WalletSelector'
-import { api, ENDPOINTS } from '../config/api'
+import { fetchCurrentConsent } from '../utils/consentStatus'
 import { getConfiguredNetwork } from '../utils/networkDetection'
 import SystemStatusPanel from './SystemStatusPanel'
 import { useDialogFocus } from '../hooks/useDialogFocus'
@@ -40,20 +40,13 @@ const Landing: React.FC<LandingProps> = ({ onNavigate, onConnectWallet, onNeedsC
 
     const handleWalletSelected = async (pk: string) => {
         setShowWalletSelector(false)
-        try {
-            const res = await api.get<{ accepted: boolean }>(
-                `${ENDPOINTS.CONSENT_STATUS}?userId=${encodeURIComponent(pk)}`
-            )
-            if (res?.accepted) {
-                await onConnectWallet()
-            } else if (onNeedsConsent) {
-                onNeedsConsent(pk)
-            } else {
-                await onConnectWallet()
-            }
-        } catch {
-            if (onNeedsConsent) onNeedsConsent(pk)
-            else await onConnectWallet()
+        // Same version- and decision-aware rule as App boot: an acceptance of an
+        // older policy version, or an unreachable consent API, shows the gate.
+        const accepted = await fetchCurrentConsent(pk)
+        if (accepted || !onNeedsConsent) {
+            await onConnectWallet()
+        } else {
+            onNeedsConsent(pk)
         }
     }
 
