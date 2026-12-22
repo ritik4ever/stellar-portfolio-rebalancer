@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from 'react'
 import { usePortfolioDetails, useRebalancePlan } from '../hooks/queries/usePortfolioQuery'
 import { useExecuteRebalanceMutation } from '../hooks/mutations/usePortfolioMutations'
 import { useNetworkExecutionGuard } from '../hooks/useNetworkExecutionGuard'
+import { getConfiguredNetwork, networkLabel } from '../utils/networkDetection'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 
@@ -89,7 +90,10 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
         && Math.abs(activeTolerance - planTolerance) > 1e-9
     // Plans are quoted on the configured network. If a wallet network switch was
     // rejected, timed out, or could not be confirmed, execution stays disabled.
-    const networkGuard = useNetworkExecutionGuard()
+    // The quote is bound to the network it was priced on: the plan's own
+    // network when reported, otherwise the configured network.
+    const quoteNetwork = plan?.network ?? getConfiguredNetwork()
+    const networkGuard = useNetworkExecutionGuard(quoteNetwork)
     const canConfirm = hasTrades && confirmed && !isFetching && !isError && !inFlight && !toleranceChanged && networkGuard.allowed
     const withinThreshold = boundary?.reasonCode === 'WITHIN_EVERY_THRESHOLD'
     const thresholdAmountCopy = boundary?.thresholdPercent != null && Number.isFinite(boundary.thresholdPercent)
@@ -128,7 +132,7 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
         setExecutionError(null)
         setStatusAnnouncement('Submitting rebalance…')
         try {
-            const result = await execute.mutateAsync()
+            const result = await execute.mutateAsync({ quoteNetwork })
             const finalStatus = result?.result?.status ?? result?.status
             if (finalStatus === 'failed') {
                 const reason = result?.result?.failureReason ?? result?.result?.error ?? result?.failureReason
@@ -162,7 +166,9 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                         <p id="rebalance-submit-hint" className="w-full min-w-0 break-words text-right text-xs text-gray-600 dark:text-gray-400">
                             {inFlight
                                 ? 'Submission in progress. Extra clicks are ignored, so only one rebalance is sent.'
-                                : toleranceChanged
+                                : !networkGuard.allowed && networkGuard.message
+                                    ? networkGuard.message
+                                    : toleranceChanged
                                     ? 'Refresh the plan to re-price trades before confirming.'
                                     : isFetching
                                         ? 'Refreshing the plan. Confirm becomes available when it finishes.'
@@ -249,6 +255,9 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                         {oldestQuoteMs === null
                             ? 'Price age unavailable for one or more quotes.'
                             : <>Oldest quoted price as of <time dateTime={new Date(oldestQuoteMs).toISOString()}>{new Date(oldestQuoteMs).toLocaleString()}</time> ({quoteAgeMinutes === 0 ? 'less than 1 minute old' : `${quoteAgeMinutes} min old`}).</>}
+                    </p>
+                    <p className="min-w-0 break-words" data-testid="rebalance-quote-network">
+                        Quoted on {networkLabel(quoteNetwork)}.
                     </p>
                     {quote?.feedMeta.degraded && <p className="min-w-0 break-words">Some prices use a fallback feed.</p>}
                     {quote?.feedMeta.staleOrLimited && <p className="min-w-0 break-words">Some quoted prices may be stale.</p>}
