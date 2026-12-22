@@ -93,8 +93,7 @@ export async function refreshTokens(
 
 /**
  * Reuse detection. The rotated-out index is authoritative and works without
- * Redis; the revocation service is still consulted so tokens revoked by other
- * paths (logout-all) keep their previous behaviour.
+ * Redis. The revocation marks are a fallback for a token it has no record of.
  */
 async function handleRefreshTokenReuse(
   refreshToken: string,
@@ -128,7 +127,7 @@ async function handleRefreshTokenReuse(
     return;
   }
 
-  // No rotation record — fall back to the revocation list (e.g. logout-all).
+  // No rotation record: fall back to the revocation marks.
   const revoked = await tokenRevocationService.isRevoked(tokenHash);
   if (!revoked) return;
 

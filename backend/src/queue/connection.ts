@@ -1,3 +1,4 @@
+import type { Redis } from "ioredis";
 import { logger } from "../utils/logger.js";
 import type { StartupConfig } from "../config/startupConfig.js";
 import { credentialManager } from "../config/credentialManager.js";
@@ -50,19 +51,21 @@ export const redisProbe = {
    * Uses the standalone ioredis only for this probe (not passed into BullMQ).
    */
   async isAvailable(forceRefresh = false): Promise<boolean> {
+    let probe: Redis | undefined;
     try {
       // Dynamic import so the module loads even if ioredis isn't installed
       const ioredisMod = await import("ioredis");
       const IORedis = (ioredisMod as any).default || ioredisMod;
       const url = getRedisUrl(forceRefresh);
       // Reachability probes deliberately fail fast: no reconnect backoff.
-      const probe = new IORedis(url, getRedisProbeOptions());
+      probe = new IORedis(url, getRedisProbeOptions()) as Redis;
       probe.on("error", () => {});
       await probe.connect();
       await probe.ping();
       await probe.quit();
       return true;
     } catch {
+      probe?.disconnect();
       return false;
     }
   },

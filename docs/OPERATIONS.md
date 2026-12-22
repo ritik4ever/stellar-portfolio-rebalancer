@@ -52,6 +52,8 @@ Expected client behavior during failover:
   server provably rejected (`READONLY`, `CLUSTERDOWN`, `LOADING`) and reconnects without replaying after socket drops.
 - Queue workers reconnect using `getConnectionOptions()` instead of pinning a single cache node hostname.
 - Backend probes call `getRedisUrl(true)` on retry paths so rotated credentials and endpoint-derived URLs are refreshed.
+  Token revocation is the exception: it keeps the cached URL, because a forced refresh reads only the environment and would
+  replace a password from Secrets Manager.
 - The idempotency store falls back to the database while Redis is down and **automatically returns to Redis** once the
   client emits `ready` after the failover.
 - If Redis remains unavailable, queue-backed features degrade and idempotency keeps using the database-backed store.

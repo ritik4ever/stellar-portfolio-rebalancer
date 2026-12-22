@@ -299,6 +299,11 @@ export function isRedisTlsEnabled(env: NodeJS.ProcessEnv = process.env): boolean
     return raw === 'true' || raw === '1' || raw === 'yes' || raw === 'on'
 }
 
+/** False means the localhost default applies, so an unreachable Redis is not an outage. */
+export function isRedisConfigured(env: NodeJS.ProcessEnv = process.env): boolean {
+    return Boolean(env.REDIS_URL?.trim() || env.REDIS_HOST?.trim())
+}
+
 /**
  * Resolves the Redis URL straight from `process.env`, honouring the
  * `REDIS_URL` → `REDIS_HOST` → localhost precedence and `REDIS_TLS`.
