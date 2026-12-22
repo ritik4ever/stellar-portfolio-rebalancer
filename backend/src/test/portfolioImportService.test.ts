@@ -4,14 +4,16 @@ import {
   parseCsvStream,
   validateAndBuildAllocations,
   coerceJsonRows,
+  buildAllocationsFromAnyPayload,
+  buildAllocationsFromCsvStream,
 } from '../services/portfolioImportService.js'
 
 vi.mock('../services/assetRegistryService.js', () => ({
   assetRegistryService: {
     getBySymbol: (sym: string) => {
-      const registry: Record<string, { enabled: boolean; isQuarantined: boolean }> = {
+      const registry: Record<string, { enabled: boolean; isQuarantined: boolean; issuerAccount?: string }> = {
         XLM: { enabled: true, isQuarantined: false },
-        USDC: { enabled: true, isQuarantined: false },
+        USDC: { enabled: true, isQuarantined: false, issuerAccount: 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN' },
         BTC: { enabled: true, isQuarantined: false },
         ETH: { enabled: true, isQuarantined: false },
       }
@@ -302,5 +304,109 @@ describe('parseCsvStream - chunked streaming parser', () => {
       { asset: 'XLM', allocation_pct: NaN },
       { asset: 'USDC', allocation_pct: 50 },
     ])
+  })
+})
+
+describe('portfolioImportService - issuer conflict and atomic large import validation', () => {
+  const USDC_ISSUER = 'GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN'
+  const OTHER_ISSUER = 'GDIFFERENTISSUER1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ1234'
+
+  it('rejects repeated assets with conflicting issuer IDs in JSON atomically', async () => {
+    const res = await buildAllocationsFromAnyPayload({
+      contentType: 'application/json',
+      body: {
+        allocations: [
+          { asset: 'USDC', allocation_pct: 30, issuer: USDC_ISSUER },
+          { asset: 'USDC', allocation_pct: 20, issuer: OTHER_ISSUER },
+          { asset: 'XLM', allocation_pct: 50 },
+        ],
+      },
+    })
+
+    expect(res.allocations).toBeUndefined()
+    expect(res.validationError).toBeDefined()
+    expect(res.validationError!.errors.some((e) => e.field === 'issuer' && e.row === 3 && e.message.includes('Conflicting issuer'))).toBe(true)
+  })
+
+  it('rejects repeated assets with conflicting issuer IDs in CSV atomically', async () => {
+    const csv = [
+      'asset,allocation_pct,issuer',
+      `USDC,30,${USDC_ISSUER}`,
+      `USDC,20,${OTHER_ISSUER}`,
+      'XLM,50,',
+    ].join('\n')
+
+    const res = await buildAllocationsFromAnyPayload({
+      contentType: 'text/csv',
+      body: csv,
+    })
+
+    expect(res.allocations).toBeUndefined()
+    expect(res.validationError).toBeDefined()
+    expect(res.validationError!.errors.some((e) => e.field === 'issuer' && e.row === 3)).toBe(true)
+  })
+
+  it('accepts repeated assets when issuer IDs match the registered issuer', async () => {
+    const res = await buildAllocationsFromAnyPayload({
+      contentType: 'application/json',
+      body: {
+        allocations: [
+          { asset: 'USDC', allocation_pct: 30, issuer: USDC_ISSUER },
+          { asset: 'USDC', allocation_pct: 20, issuer: USDC_ISSUER },
+          { asset: 'XLM', allocation_pct: 50 },
+        ],
+      },
+    })
+
+    expect(res.validationError).toBeUndefined()
+    expect(res.allocations).toEqual({ USDC: 50, XLM: 50 })
+  })
+
+  it('rejects an issuer ID that does not match the registered asset issuer', async () => {
+    const res = await buildAllocationsFromAnyPayload({
+      contentType: 'application/json',
+      body: {
+        allocations: [
+          { asset: 'USDC', allocation_pct: 50, issuer: OTHER_ISSUER },
+          { asset: 'XLM', allocation_pct: 50 },
+        ],
+      },
+    })
+
+    expect(res.allocations).toBeUndefined()
+    expect(res.validationError).toBeDefined()
+    expect(res.validationError!.errors.some((e) => e.field === 'issuer' && e.row === 2 && e.message.includes('does not match registered issuer'))).toBe(true)
+  })
+
+  it('atomically rejects a large import when a single row is invalid and reports accurate validRows', async () => {
+    const rows: { asset: string; allocation_pct: number }[] = []
+    for (let i = 0; i < 499; i++) {
+      rows.push({ asset: 'XLM', allocation_pct: 0.2 })
+    }
+    // Row 500 (1-based rowNum 501) is invalid
+    rows.push({ asset: 'INVALID_ASSET', allocation_pct: 0.2 })
+
+    const result = await validateAndBuildAllocations({ rows, initialRowErrors: [] })
+    expect('allocations' in result).toBe(false)
+    expect('errors' in result).toBe(true)
+    if ('errors' in result) {
+      expect(result.totalRows).toBe(500)
+      expect(result.validRows).toBe(499)
+      expect(result.errors.some((e) => e.row === 501 && e.field === 'asset')).toBe(true)
+    }
+  })
+
+  it('rejects conflicting issuers in streamed CSV imports', async () => {
+    async function* chunks() {
+      yield 'asset,allocation_pct,issuer\n'
+      yield `USDC,40,${USDC_ISSUER}\n`
+      yield `USDC,10,${OTHER_ISSUER}\n`
+      yield 'XLM,50,\n'
+    }
+
+    const res = await buildAllocationsFromCsvStream(chunks())
+    expect(res.allocations).toBeUndefined()
+    expect(res.validationError).toBeDefined()
+    expect(res.validationError!.errors.some((e) => e.field === 'issuer' && e.row === 3)).toBe(true)
   })
 })
