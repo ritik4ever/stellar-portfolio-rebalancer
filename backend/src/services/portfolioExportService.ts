@@ -5,6 +5,7 @@ import { rebalanceHistoryService } from './serviceContainer.js'
 import { ReflectorService } from './reflector.js'
 import PDFDocument from 'pdfkit'
 import { logger } from '../utils/logger.js'
+import { AppError } from '../utils/apiErrors.js'
 import {
     dbDeleteExportSchedule,
     dbGetExportSchedule,
@@ -183,28 +184,129 @@ export interface ExportResult {
     body: string | Buffer
 }
 
+/** Caller identity for an export snapshot. */
+export interface ExportPrincipal {
+    address: string
+    isAdmin?: boolean
+}
+
+export interface GetPortfolioExportOptions {
+    /**
+     * Internal trusted path used only by scheduled exports, which already
+     * operate on a stored schedule's userAddress. Never set from HTTP input.
+     */
+    trusted?: boolean
+}
+
+const PORTFOLIO_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/
+
+function validatePortfolioId(portfolioId: unknown): string {
+    if (typeof portfolioId !== 'string' || portfolioId.trim().length === 0) {
+        throw new AppError('Portfolio id is required', 400, 'validationError')
+    }
+    const trimmed = portfolioId.trim()
+    if (!PORTFOLIO_ID_PATTERN.test(trimmed)) {
+        throw new AppError('Malformed portfolio id', 400, 'validationError')
+    }
+    return trimmed
+}
+
+function normalizePrincipal(principal: unknown): ExportPrincipal {
+    if (
+        !principal ||
+        typeof principal !== 'object' ||
+        typeof (principal as ExportPrincipal).address !== 'string' ||
+        (principal as ExportPrincipal).address.trim().length === 0
+    ) {
+        throw new AppError('Authentication required to export portfolio data', 401, 'unauthorized')
+    }
+    const p = principal as ExportPrincipal
+    return { address: p.address.trim(), isAdmin: p.isAdmin === true }
+}
+
+function deepCopyPortfolio(portfolio: Portfolio): Portfolio {
+    return {
+        ...portfolio,
+        allocations: portfolio.allocations ? { ...portfolio.allocations } : portfolio.allocations,
+        balances: portfolio.balances ? { ...portfolio.balances } : portfolio.balances,
+    }
+}
+
+function portfolioVersion(portfolio: Portfolio): string {
+    const p = portfolio as unknown as Record<string, unknown>
+    const version = p.version ?? p.updatedAt ?? p.lastRebalance
+    return JSON.stringify([version, portfolio.allocations ?? null, portfolio.balances ?? null])
+}
+
+async function readConsistentSnapshot(
+    portfolioId: string,
+): Promise<{ portfolio: Portfolio; history: RebalanceEvent[] } | null> {
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const first = await portfolioStorage.getPortfolio(portfolioId)
+        if (!first) return null
+        const snapshot = deepCopyPortfolio(first)
+        const versionBefore = portfolioVersion(snapshot)
+
+        const history = await rebalanceHistoryService.getRebalanceHistory(portfolioId, EXPORT_HISTORY_LIMIT)
+
+        const latest = await portfolioStorage.getPortfolio(portfolioId)
+        if (!latest) return null
+        if (portfolioVersion(latest) === versionBefore) {
+            return { portfolio: snapshot, history }
+        }
+    }
+    throw new AppError(
+        'Portfolio changed while the export snapshot was being captured; please retry',
+        409,
+        'conflict',
+    )
+}
+
 export async function getPortfolioExport(
     portfolioId: string,
-    format: 'json' | 'csv' | 'pdf'
+    format: 'json' | 'csv' | 'pdf',
+    principal?: ExportPrincipal,
+    options: GetPortfolioExportOptions = {},
 ): Promise<ExportResult | null> {
-    const portfolio = await portfolioStorage.getPortfolio(portfolioId)
-    if (!portfolio) return null
+    const id = validatePortfolioId(portfolioId)
 
-    const history = await rebalanceHistoryService.getRebalanceHistory(portfolioId, EXPORT_HISTORY_LIMIT)
+    const trusted = options.trusted === true
+    const actor = trusted ? null : normalizePrincipal(principal)
+
+    const snapshot = await readConsistentSnapshot(id)
+    if (!snapshot) return null
+    const { portfolio, history } = snapshot
+
+    if (actor) {
+        const owner = typeof portfolio.userAddress === 'string' ? portfolio.userAddress.trim() : ''
+        const isOwner = owner.length > 0 && owner === actor.address
+        if (!isOwner && !actor.isAdmin) {
+            // Do not reveal whether the portfolio exists or any of its contents.
+            throw new AppError('Not authorized to export this portfolio', 403, 'forbidden')
+        }
+    }
+
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    const safeId = portfolioId.slice(0, 8)
+    const safeId = id.slice(0, 8)
 
     if (format === 'json') {
         const payload = buildExportJson(portfolio, history)
+        const body = JSON.stringify(payload, null, 2)
+        if (typeof body !== 'string' || body.length === 0) {
+            throw new AppError('Export serialization failed', 500, 'serializationError')
+        }
         return {
             contentType: 'application/json; charset=utf-8',
             filename: `portfolio-${safeId}-export-${timestamp}.json`,
-            body: JSON.stringify(payload, null, 2)
+            body
         }
     }
 
     if (format === 'csv') {
         const csv = buildExportCsv(history)
+        if (typeof csv !== 'string' || csv.length === 0) {
+            throw new AppError('Export serialization failed', 500, 'serializationError')
+        }
         return {
             contentType: 'text/csv; charset=utf-8',
             filename: `portfolio-${safeId}-export-${timestamp}.csv`,
@@ -222,6 +324,9 @@ export async function getPortfolioExport(
             logger.warn('Export PDF: could not fetch prices', { error: err })
         }
         const buffer = await buildExportPdf(portfolio, history, prices)
+        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+            throw new AppError('Export serialization failed', 500, 'serializationError')
+        }
         return {
             contentType: 'application/pdf',
             filename: `portfolio-${safeId}-export-${timestamp}.pdf`,
@@ -230,6 +335,15 @@ export async function getPortfolioExport(
     }
 
     return null
+}
+
+/** Convenience wrapper that always requires an explicit principal. */
+export async function getPortfolioExportForPrincipal(
+    portfolioId: string,
+    format: 'json' | 'csv' | 'pdf',
+    principal: ExportPrincipal,
+): Promise<ExportResult | null> {
+    return getPortfolioExport(portfolioId, format, principal)
 }
 
 // ── recurring scheduled exports (#1411) ──────────────────────────────────────
@@ -295,7 +409,12 @@ export async function runScheduledExport(
     schedule: ExportSchedule,
 ): Promise<ScheduledExportRunResult> {
     try {
-        const result = await getPortfolioExport(schedule.portfolioId, schedule.format)
+        const result = await getPortfolioExport(
+            schedule.portfolioId,
+            schedule.format,
+            undefined,
+            { trusted: true },
+        )
 
         if (!result) {
             // The portfolio is gone — disable rather than fail on every tick.

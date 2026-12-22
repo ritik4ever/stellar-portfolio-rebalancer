@@ -150,6 +150,31 @@ export class PortfolioStorage {
         return this.cacheGet(id)
     }
 
+    /**
+     * Read a consistent, deep-cloned snapshot of a portfolio for export.
+     * The portfolio is read exactly once so callers cannot observe a
+     * partially applied concurrent allocation update. The returned copy is
+     * detached from the cache/DB objects, so mutating it cannot affect
+     * stored state. `version` is included so callers can detect a
+     * concurrent change by re-reading the version after export.
+     */
+    async getPortfolioSnapshot(id: string): Promise<Portfolio | undefined> {
+        const portfolio = await this.cacheGet(id)
+        if (!portfolio) return undefined
+        return structuredClone(portfolio)
+    }
+
+    /**
+     * Return the current committed version of a portfolio (or undefined if
+     * it does not exist). Useful for detecting concurrent changes around an
+     * export without exposing mutable state.
+     */
+    async getPortfolioVersion(id: string): Promise<number | undefined> {
+        const portfolio = await this.cacheGet(id)
+        if (!portfolio) return undefined
+        return portfolio.version
+    }
+
     async getUserPortfolios(userAddress: string, includeArchived = false): Promise<Portfolio[]> {
         if (isDbConfigured()) {
             const list = await portfolioDb.dbGetUserPortfolios(userAddress, includeArchived)

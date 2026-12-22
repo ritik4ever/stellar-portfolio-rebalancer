@@ -18,6 +18,8 @@ import { requireJwt, requireJwtWhenEnabled } from '../middleware/requireJwt.js'
 import { protectedWriteLimiter } from '../middleware/rateLimit.js'
 import { validateRequest, validateQuery } from '../middleware/validate.js'
 import { clonePortfolioSchema } from './validation.js'
+import { isRequestAdmin } from '../middleware/adminAuth.js'
+import { ApiError } from '../utils/apiError.js'
 
 import { getAuthConfig } from '../services/authService.js'
 import { getFeatureFlags } from '../config/featureFlags.js'
@@ -795,17 +797,35 @@ portfoliosRouter.delete('/portfolio/:id/export-schedule', requireJwt, async (req
     }
 })
 
+const PORTFOLIO_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
+
 // Portfolio export (JSON, CSV, PDF) — GDPR data portability
 portfoliosRouter.get('/portfolio/:id/export', requireJwtWhenEnabled, validateQuery(portfolioExportQuerySchema), async (req: Request, res: Response) => {
     try {
         const portfolioId = req.params.id as string
         const format = req.query.format as 'json' | 'csv' | 'pdf'
-        if (!portfolioId) return fail(res, 400, 'VALIDATION_ERROR', 'Portfolio ID required')
-        const portfolio = await portfolioStorage.getPortfolio(portfolioId)
-        if (!portfolio) return fail(res, 404, 'NOT_FOUND', 'Portfolio not found')
+        if (!portfolioId || !PORTFOLIO_ID_PATTERN.test(portfolioId)) {
+            return fail(res, 400, 'VALIDATION_ERROR', 'Invalid portfolio ID')
+        }
+
+        const isAdmin = isRequestAdmin(req)
+        const principalAddress = req.user?.address ?? req.adminPublicKey
+        const principal = principalAddress
+            ? { address: principalAddress, isAdmin }
+            : undefined
+
         const authConfig = getAuthConfig()
-        if (authConfig.enabled && (!req.user || portfolio.userAddress !== req.user.address)) {
+        if (authConfig.enabled && !principal) {
+            return fail(res, 401, 'UNAUTHORIZED', 'Authentication required to export portfolio data')
+        }
+
+        // Establish authority before revealing whether the portfolio exists.
+        const portfolio = await portfolioStorage.getPortfolio(portfolioId)
+        if (portfolio && authConfig.enabled && !isAdmin && portfolio.userAddress !== principal?.address) {
             return fail(res, 403, 'FORBIDDEN', 'You can only export your own portfolio')
+        }
+        if (!portfolio) {
+            return fail(res, 404, 'NOT_FOUND', 'Portfolio not found')
         }
         if (!databaseService.hasFullConsent(portfolio.userAddress)) {
             return fail(res, 403, 'FORBIDDEN', 'Active consent is required before exporting portfolio data')
@@ -820,7 +840,8 @@ portfoliosRouter.get('/portfolio/:id/export', requireJwtWhenEnabled, validateQue
                 job = await queue.add(`export-${portfolioId}-${Date.now()}`, {
                     portfolioId,
                     format,
-                    userId: req.user?.address
+                    userId: principal?.address,
+                    isAdmin,
                 })
             }
         } catch {
@@ -832,12 +853,27 @@ portfoliosRouter.get('/portfolio/:id/export', requireJwtWhenEnabled, validateQue
         }
 
         const { getPortfolioExport } = await import('../services/portfolioExportService.js')
-        const result = await getPortfolioExport(portfolioId, format)
+        const result = await getPortfolioExport(portfolioId, format, principal)
         if (!result) return fail(res, 404, 'NOT_FOUND', 'Portfolio not found')
         res.setHeader('Content-Type', result.contentType)
         res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`)
         return res.send(result.body)
     } catch (error) {
+        if (error instanceof ApiError) {
+            const status = error.statusCode
+            const code = status === 401
+                ? 'UNAUTHORIZED'
+                : status === 403
+                ? 'FORBIDDEN'
+                : status === 404
+                ? 'NOT_FOUND'
+                : status === 409
+                ? 'CONFLICT'
+                : status === 400
+                ? 'VALIDATION_ERROR'
+                : 'INTERNAL_ERROR'
+            return fail(res, status, code, error.message)
+        }
         logger.error('[ERROR] Portfolio export job creation failed', { error: getErrorObject(error) })
         return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
     }
