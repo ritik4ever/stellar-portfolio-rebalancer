@@ -82,14 +82,11 @@ jobs:
 
       - name: Run Schemathesis against OpenAPI spec
         run: |
-          schemathesis run \
-            --base-url http://localhost:3001 \
+          schemathesis run backend/openapi.json \
+            --url http://localhost:3001 \
             --checks all \
-            --max-response-time 5000 \
-            --max-examples 30 \
-            --hypothesis-deadline 500 \
-            --contrib-openapi-formats-uuid \
-            backend/openapi.json
+            --max-response-time 5 \
+            --max-examples 30
 
       - name: Stop backend
         if: always()

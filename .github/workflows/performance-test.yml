@@ -62,7 +62,12 @@ jobs:
           export DATABASE_URL="sqlite::memory:"
           export REDIS_URL="redis://localhost:6379"
           export JWT_SECRET="test-secret-key-for-performance-testing"
+          export STELLAR_NETWORK=testnet
           export STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+          export STELLAR_HORIZON_URL="https://horizon-testnet.stellar.org"
+          export STELLAR_CONTRACT_ADDRESS="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          export DEMO_MODE="true"
+          export ALLOW_DEMO_BALANCE_FALLBACK="true"
           export CORS_ORIGINS="http://localhost:3000,http://localhost:5173"
           export LOG_LEVEL="warn"
           export ENABLE_STARTUP_SELF_TEST="false"
