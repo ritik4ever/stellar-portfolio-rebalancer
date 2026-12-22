@@ -4,6 +4,7 @@ import { logger } from '../utils/logger.js'
 export type AllocationInputRow = {
   asset: string
   allocation_pct: number
+  issuer?: string
 }
 
 export type BulkImportRowError = {
@@ -205,17 +206,38 @@ function resolveHeaderIndex(header: string[], canonicalField: string, headerMap?
   return -1
 }
 
+function normalizeIssuerId(input: unknown): string | undefined {
+  if (typeof input !== 'string') return undefined
+  const trimmed = input.trim().toUpperCase()
+  return trimmed.length > 0 ? trimmed : undefined
+}
+
+function splitAssetAndIssuer(rawAsset: string, explicitIssuer?: string): { asset: string; issuer?: string } {
+  const normalized = normalizeAssetCode(rawAsset)
+  const colonIdx = normalized.indexOf(':')
+  if (colonIdx !== -1) {
+    const code = normalized.slice(0, colonIdx).trim()
+    const inlineIssuer = normalizeIssuerId(normalized.slice(colonIdx + 1))
+    return { asset: code, issuer: normalizeIssuerId(explicitIssuer) ?? inlineIssuer }
+  }
+  return { asset: normalized, issuer: normalizeIssuerId(explicitIssuer) }
+}
+
 function toAllocationRow(
   cols: string[],
   assetIdx: number,
   pctIdx: number,
   rowNum: number,
+  issuerIdx = -1,
 ): { row: AllocationInputRow; errors: BulkImportRowError[] } {
   const errors: BulkImportRowError[] = []
   const assetRaw = cols[assetIdx]
   const pctRaw = cols[pctIdx]
+  const issuerRaw = issuerIdx >= 0 ? cols[issuerIdx] : undefined
 
-  const asset = typeof assetRaw === 'string' ? normalizeAssetCode(assetRaw) : ''
+  const { asset, issuer } = typeof assetRaw === 'string'
+    ? splitAssetAndIssuer(assetRaw, issuerRaw)
+    : { asset: '', issuer: normalizeIssuerId(issuerRaw) }
   const pctStr = typeof pctRaw === 'string' ? pctRaw : ''
   const pctNum = pctStr === '' ? NaN : Number(pctStr)
 
@@ -226,7 +248,10 @@ function toAllocationRow(
     errors.push({ row: rowNum, field: 'allocation_pct', message: 'allocation_pct must be a number' })
   }
 
-  return { row: { asset, allocation_pct: pctNum }, errors }
+  return {
+    row: issuer ? { asset, allocation_pct: pctNum, issuer } : { asset, allocation_pct: pctNum },
+    errors,
+  }
 }
 
 export function parseCsvText(
@@ -247,6 +272,10 @@ export function parseCsvText(
   const header = allRows[0].map(h => h.replace(/^\uFEFF/, '').trim().toLowerCase())
   const assetIdx = resolveHeaderIndex(header, 'asset', options.headerMap)
   const pctIdx = resolveHeaderIndex(header, 'allocation_pct', options.headerMap)
+  const issuerIdx =
+    resolveHeaderIndex(header, 'issuer', options.headerMap) !== -1
+      ? resolveHeaderIndex(header, 'issuer', options.headerMap)
+      : resolveHeaderIndex(header, 'issuer_id', options.headerMap)
 
   if (assetIdx === -1 || pctIdx === -1) {
     return {
@@ -266,7 +295,7 @@ export function parseCsvText(
 
   for (let i = 1; i < allRows.length; i++) {
     const rowNum = i + 1 // 1-based data row (including header row at 1)
-    const { row, errors: rowErrors } = toAllocationRow(allRows[i], assetIdx, pctIdx, rowNum)
+    const { row, errors: rowErrors } = toAllocationRow(allRows[i], assetIdx, pctIdx, rowNum, issuerIdx)
     rows.push(row)
     errors.push(...rowErrors)
   }
@@ -294,6 +323,7 @@ export async function* parseCsvStream(
   let header: string[] | null = null
   let assetIdx = -1
   let pctIdx = -1
+  let issuerIdx = -1
   let dataRowCount = 0
   let headerErrored = false
 
@@ -302,6 +332,10 @@ export async function* parseCsvStream(
       header = cols.map(h => h.replace(/^\uFEFF/, '').trim().toLowerCase())
       assetIdx = resolveHeaderIndex(header, 'asset', options.headerMap)
       pctIdx = resolveHeaderIndex(header, 'allocation_pct', options.headerMap)
+      issuerIdx =
+        resolveHeaderIndex(header, 'issuer', options.headerMap) !== -1
+          ? resolveHeaderIndex(header, 'issuer', options.headerMap)
+          : resolveHeaderIndex(header, 'issuer_id', options.headerMap)
       if (assetIdx === -1 || pctIdx === -1) {
         headerErrored = true
         yield { error: { row: 1, field: 'header', message: 'CSV header must include columns: asset, allocation_pct' } }
@@ -313,7 +347,7 @@ export async function* parseCsvStream(
 
     dataRowCount++
     const rowNum = dataRowCount + 1
-    const { row, errors } = toAllocationRow(cols, assetIdx, pctIdx, rowNum)
+    const { row, errors } = toAllocationRow(cols, assetIdx, pctIdx, rowNum, issuerIdx)
     for (const error of errors) yield { error }
     yield { row }
   }
@@ -386,12 +420,13 @@ export async function validateAndBuildAllocations(params: {
 
   const map: Record<string, number> = {}
   const seenDup: Record<string, number[]> = {}
+  const seenIssuer: Record<string, { issuer: string; firstRow: number }> = {}
 
   for (let i = 0; i < rows.length; i++) {
     const rowNum = i + 2 // data row index in CSV; for JSON we don't have header, but we keep deterministic
     const r = rows[i]
 
-    const asset = normalizeAssetCode(String(r.asset ?? ''))
+    const { asset, issuer } = splitAssetAndIssuer(String(r.asset ?? ''), r.issuer)
     const pct = r.allocation_pct
 
     if (!asset) {
@@ -409,6 +444,21 @@ export async function validateAndBuildAllocations(params: {
     if (pct > 100) {
       errors.push({ row: rowNum, field: 'allocation_pct', message: 'allocation_pct must be <= 100' })
       continue
+    }
+
+    if (issuer) {
+      const existing = seenIssuer[asset]
+      if (existing && existing.issuer !== issuer) {
+        errors.push({
+          row: rowNum,
+          field: 'issuer',
+          message: `Conflicting issuer ID for repeated asset ${asset} (first seen on row ${existing.firstRow})`,
+        })
+        continue
+      }
+      if (!existing) {
+        seenIssuer[asset] = { issuer, firstRow: rowNum }
+      }
     }
 
     if (!seenDup[asset]) seenDup[asset] = []
@@ -494,10 +544,12 @@ export function coerceJsonRows(jsonRows: any[]): { rows: AllocationInputRow[]; e
   for (let i = 0; i < jsonRows.length; i++) {
     const r = jsonRows[i]
     const rowNum = i + 2
-    const asset = typeof r?.asset === 'string' ? r.asset : ''
+    const rawAsset = typeof r?.asset === 'string' ? r.asset : ''
+    const rawIssuer = typeof r?.issuer === 'string' ? r.issuer : typeof r?.issuer_id === 'string' ? r.issuer_id : undefined
+    const { asset, issuer } = rawAsset ? splitAssetAndIssuer(rawAsset, rawIssuer) : { asset: '', issuer: normalizeIssuerId(rawIssuer) }
     const pctVal = r?.allocation_pct
     const pctNum = typeof pctVal === 'number' ? pctVal : typeof pctVal === 'string' ? Number(pctVal) : NaN
-    rows.push({ asset: asset ? normalizeAssetCode(asset) : '', allocation_pct: pctNum })
+    rows.push(issuer ? { asset, allocation_pct: pctNum, issuer } : { asset, allocation_pct: pctNum })
     if (!asset) errors.push({ row: rowNum, field: 'asset', message: 'Asset is required' })
     if (!Number.isFinite(pctNum)) errors.push({ row: rowNum, field: 'allocation_pct', message: 'allocation_pct must be a number' })
   }

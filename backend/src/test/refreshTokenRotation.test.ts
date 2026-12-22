@@ -277,4 +277,63 @@ describe('refresh token rotation (#1406)', () => {
             expect(await findRotatedRefreshToken('live-token')).not.toBeNull()
         })
     })
+
+    describe('concurrent and boundary rotation responses (#2495)', () => {
+        it('serializes two concurrent refreshes with the same token and preserves one active family and bound account', async () => {
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken, getRefreshTokenFamily } = await loadDb()
+
+            const initial = await issueTokens(USER)
+            const initialRow = (await findRefreshToken(initial.refreshToken))!
+
+            const [firstOutcome, secondOutcome] = await Promise.all([
+                rotateRefreshToken(initial.refreshToken),
+                rotateRefreshToken(initial.refreshToken),
+            ])
+
+            const rotated = [firstOutcome, secondOutcome].filter((o) => o.status === 'rotated')
+            const reused = [firstOutcome, secondOutcome].filter((o) => o.status === 'reused')
+
+            expect(rotated).toHaveLength(1)
+            expect(reused).toHaveLength(1)
+
+            const winner = rotated[0]
+            if (winner.status === 'rotated') {
+                expect(winner.familyId).toBe(initialRow.family_id)
+                expect(winner.generation).toBe(1)
+                expect(winner.userAddress).toBe(USER)
+            }
+
+            const loser = reused[0]
+            if (loser.status === 'reused') {
+                expect(loser.code).toBe('REFRESH_TOKEN_REUSED')
+                expect(loser.familyId).toBe(initialRow.family_id)
+                expect(loser.userAddress).toBe(USER)
+                expect(loser.familyRevoked).toBe(true)
+            }
+
+            // Family is now revoked due to replay; winner's token cannot be used further.
+            const family = await getRefreshTokenFamily(initialRow.family_id!)
+            expect(family?.revoked).toBe(true)
+        })
+
+        it('returns a stable invalid outcome for unknown tokens without revoking active families', async () => {
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken } = await loadDb()
+
+            const live = await issueTokens(USER)
+            const stranger = jwt.sign(
+                { sub: USER, type: 'refresh', jti: 'unknown-boundary' },
+                process.env.JWT_SECRET!,
+                { expiresIn: 3600 },
+            )
+
+            const outcome = await rotateRefreshToken(stranger)
+            expect(outcome).toEqual({
+                status: 'invalid',
+                code: 'INVALID_REFRESH_TOKEN',
+            })
+            expect(await findRefreshToken(live.refreshToken)).not.toBeNull()
+        })
+    })
 })
