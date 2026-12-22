@@ -4,6 +4,7 @@ import { renderHook, waitFor, act } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { api } from '../../config/api'
 import { useCreatePortfolioMutation, useExecuteRebalanceMutation } from './usePortfolioMutations'
+import { NetworkExecutionBlockedError, setObservedWalletNetwork } from '../../utils/networkSwitchRecovery'
 import { portfolioKeys } from '../queries/usePortfolioQuery'
 import { historyKeys } from '../queries/useHistoryQuery'
 import { analyticsKeys } from '../queries/useAnalyticsQuery'
@@ -66,5 +67,25 @@ describe('usePortfolioMutations', () => {
             expect(spy).toHaveBeenCalledWith({ queryKey: historyKeys.list(pid) })
             expect(spy).toHaveBeenCalledWith({ queryKey: analyticsKeys.portfolio(pid) })
         })
+    })
+
+    it('refuses to submit while the wallet is on a different network from the quote', async () => {
+        const qc = createTestClient()
+        const post = vi.spyOn(api, 'post').mockResolvedValue({})
+        vi.spyOn(console, 'error').mockImplementation(() => {})
+        setObservedWalletNetwork('testnet')
+        try {
+            const { result } = renderHook(() => useExecuteRebalanceMutation('portfolio-net'), {
+                wrapper: withClient(qc),
+            })
+            await act(async () => {
+                await expect(result.current.mutateAsync({ quoteNetwork: 'mainnet' })).rejects.toBeInstanceOf(
+                    NetworkExecutionBlockedError,
+                )
+            })
+            expect(post).not.toHaveBeenCalled()
+        } finally {
+            setObservedWalletNetwork(null)
+        }
     })
 })

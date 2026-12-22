@@ -73,6 +73,85 @@ incorrect passphrase, verification fails without duplicating side effects (such 
 refresh tokens or sessions). Once the bounded retry limit is reached, the challenge
 is explicitly purged and stops further retries until a fresh challenge is requested.
 
+### Switch rejected, timed out, or interrupted by a reload
+
+When the wallet supports programmatic switching, the banner's **Switch to …**
+button asks the wallet to change network. That request can be rejected,
+answered late, never answered (the banner gives up after 30 seconds), or cut
+off by a page reload. The wallet may still have switched in any of these cases,
+so the banner never trusts the request result alone:
+
+1. Only one switch request is in flight at a time; repeated clicks do not send
+   duplicate wallet prompts.
+2. After the request settles (success, rejection, or timeout) the banner
+   **re-detects** the wallet network and decides the outcome from that:
+   - wallet on the configured network → `applied` (banner dismisses);
+   - wallet on another network → `rejected`;
+   - wallet network could not be read → `unconfirmed` (the banner says the
+     outcome is uncertain).
+3. The attempt and its outcome are stored in `sessionStorage`
+   (`spr:network-switch-recovery:v1`). If the page reloads while a switch is
+   pending, the banner re-checks the wallet on load instead of sending the
+   request again, and reports what it found.
+4. Answers that arrive after the banner was dismissed still update the stored
+   outcome. Each attempt has an id, so an answer for an older attempt can never
+   overwrite a newer one. They do not change the UI after it has gone.
+
+**Outcome and reference.** Every switch attempt shows its phase with a short
+redacted reference such as `nsw-0b9d…8f90`, derived from the attempt id:
+
+| Phase | Outcome | Banner text |
+| --- | --- | --- |
+| `pending` | request sent, no answer yet | "Pending: waiting for your wallet to respond…" |
+| `committed` | wallet re-detected on the configured network (`applied`) | "Committed: your wallet is now on …" |
+| `not_committed` | `rejected` or `unconfirmed` | "Not committed: …" |
+
+Each phase change is reported once as a `wallet_network_switch` analytics event
+and a `wallet.network` Sentry breadcrumb with the fields `ref`, `outcome`,
+`phase`, `from`, `to`, `observed`, `walletType`, and, when relevant, `reason`
+(`user-rejected`, `request-failed`, `network-unchanged`, `network-unreadable`)
+and `recovered` (the outcome of a switch interrupted by a reload). No wallet
+address, public key, full attempt id or wallet error text is sent. A user can
+quote the reference from the banner, and an operator can find the matching
+events and tell whether that switch is still pending or was committed.
+Implementation: [`networkSwitchTelemetry.ts`](../frontend/src/utils/networkSwitchTelemetry.ts).
+
+**Network-bound quotes.** Rebalance plans are quoted on the configured network
+(or on the network a plan reports in `network`), and the review states it:
+"Quoted on Mainnet (Public)." Execution is disabled whenever the wallet is
+known to be on a different network, **with or without a switch attempt**: the
+periodic wallet-network check publishes the network it detects
+(`setObservedWalletNetwork`), and the same guard is read by the rebalance
+review, the Dashboard (mismatch banner plus a note under **Review rebalance**)
+and the execute mutation, which refuses before sending any request. A wallet
+whose network cannot be read does not block execution by itself.
+While the stored outcome is `pending`, `rejected`, or `unconfirmed`, the
+rebalance review keeps **Confirm rebalance** disabled and shows why. For example,
+the wallet may be on Testnet while the plan was quoted for Mainnet, or the network
+could not be confirmed. The periodic wallet-network check clears the record as soon as the wallet
+reports the configured network, which re-enables execution. A switch the user
+cancels in the app's confirmation dialog is not prompted again on the next check. Records expire
+after 30 minutes. Clearing site data for the app also resets them.
+
+Implementation: [`networkSwitchRecovery.ts`](../frontend/src/utils/networkSwitchRecovery.ts),
+[`NetworkMismatchBanner.tsx`](../frontend/src/components/NetworkMismatchBanner.tsx),
+[`useNetworkExecutionGuard.ts`](../frontend/src/hooks/useNetworkExecutionGuard.ts).
+
+**Verification.** `frontend/src/components/NetworkMismatchRecovery.e2e.test.tsx`
+covers the full flow with deterministic fixtures in
+`frontend/src/test/fixtures/networkMismatch.ts`. The fixtures model a wallet on
+testnet, a plan quoted on mainnet, and a wallet that rejects the switch. No real
+wallet or funds are involved. The test uses the real banner, recovery store,
+execution guard, network poll and rebalance review, and asserts that:
+
+- the quote is bound to mainnet and **Confirm rebalance** is disabled while the
+  wallet is on testnet, before any switch attempt and after the rejection, with
+  the persisted outcome and the visible message agreeing;
+- clicking confirm anyway submits nothing;
+- an unreadable wallet network is reported as uncertain;
+- switching the wallet to mainnet by hand re-enables execution on the next
+  network poll.
+
 ## Wallet-Specific Guides
 
 ### LOBSTR

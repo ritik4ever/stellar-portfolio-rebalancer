@@ -1,5 +1,16 @@
-import { describe, expect, it } from 'vitest'
-import { aggregateCandles, type OHLCVCandle } from './usePriceCandlestickQuery'
+import React from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { renderHook, waitFor } from '@testing-library/react'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { api } from '../../config/api'
+import {
+  aggregateCandles,
+  CandlestickIntervalMismatchError,
+  normalizeResponseInterval,
+  usePriceCandlestick,
+  type CandlestickInterval,
+  type OHLCVCandle,
+} from './usePriceCandlestickQuery'
 
 const candles: OHLCVCandle[] = [
   { time: Date.UTC(2026, 0, 5, 0, 15), open: 1, high: 3, low: 0.8, close: 2, volume: 10 },
@@ -32,5 +43,66 @@ describe('aggregateCandles', () => {
     expect(aggregateCandles(candles, '1W')).toEqual([
       { time: Date.UTC(2026, 0, 5, 0, 0), open: 1, high: 6, low: 0.8, close: 5, volume: 100 },
     ])
+  })
+})
+
+describe('usePriceCandlestick — range switches and late batches', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  function setup(initial: CandlestickInterval) {
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const wrapper = ({ children }: { children: React.ReactNode }) =>
+      React.createElement(QueryClientProvider, { client: queryClient }, children)
+    return renderHook(({ interval }) => usePriceCandlestick('XLM', interval), { wrapper, initialProps: { interval: initial } })
+  }
+
+  it('does not carry the previous range batch over to a newly selected range', async () => {
+    let resolveHourly!: (v: unknown) => void
+    vi.spyOn(api, 'get').mockImplementation((_endpoint: string, params?: Record<string, string>) => {
+      if (params?.interval === '1d') {
+        return Promise.resolve({ asset: 'XLM', interval: '1d', candles: [{ time: Date.UTC(2026, 0, 5), open: 1, high: 2, low: 1, close: 2, volume: 1 }] }) as any
+      }
+      return new Promise((resolve) => { resolveHourly = resolve }) as any
+    })
+
+    const { result, rerender } = setup('1D')
+    await waitFor(() => expect(result.current.data?.interval).toBe('1D'))
+
+    rerender({ interval: '1H' })
+    // While the 1H request is outstanding, the 1D batch is not presented as 1H.
+    await waitFor(() => expect(result.current.isFetching).toBe(true))
+    expect(result.current.data).toBeUndefined()
+
+    resolveHourly({ asset: 'XLM', interval: '1h', candles: [{ time: Date.UTC(2026, 0, 5, 3), open: 1, high: 2, low: 1, close: 2, volume: 1 }] })
+    await waitFor(() => expect(result.current.data?.interval).toBe('1H'))
+    expect(result.current.data?.candles).toHaveLength(1)
+  })
+
+  it('keeps a late response for the old range in its own cache entry', async () => {
+    let resolveDaily!: (v: unknown) => void
+    vi.spyOn(api, 'get').mockImplementation((_endpoint: string, params?: Record<string, string>) => {
+      if (params?.interval === '1d') return new Promise((resolve) => { resolveDaily = resolve }) as any
+      return Promise.resolve({ asset: 'XLM', interval: '1h', candles: [{ time: Date.UTC(2026, 0, 5, 3), open: 1, high: 2, low: 1, close: 2, volume: 1 }] }) as any
+    })
+
+    const { result, rerender } = setup('1D')
+    await waitFor(() => expect(resolveDaily).toBeTypeOf('function'))
+    rerender({ interval: '1H' })
+    await waitFor(() => expect(result.current.data?.interval).toBe('1H'))
+
+    // The delayed 1D batch lands after the switch: the 1H view is unchanged.
+    resolveDaily({ asset: 'XLM', interval: '1d', candles: [] })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(result.current.data?.interval).toBe('1H')
+    expect(result.current.data?.candles).toHaveLength(1)
+  })
+
+  it('rejects a response labelled with a different interval than requested', async () => {
+    vi.spyOn(api, 'get').mockResolvedValue({ asset: 'XLM', interval: '1d', candles: [] } as any)
+    const { result } = setup('1H')
+    await waitFor(() => expect(result.current.isError).toBe(true))
+    expect(result.current.error).toBeInstanceOf(CandlestickIntervalMismatchError)
+    expect(normalizeResponseInterval('1h')).toBe('1H')
+    expect(normalizeResponseInterval('5m')).toBeNull()
   })
 })

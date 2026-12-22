@@ -17,6 +17,9 @@ import PriceTicker from './PriceTicker'
 import ExportPDF from './ExportPDF'
 
 import { API_CONFIG } from '../config/api'
+import { acknowledgeConsentDecision, beginConsentDecision, failConsentDecision } from '../utils/consentDecision'
+import { useNetworkExecutionGuard } from '../hooks/useNetworkExecutionGuard'
+import { NetworkMismatchBanner } from './NetworkMismatchBanner'
 import { marketMoversKeys } from '../hooks/queries/useMarketMoversQuery'
 import { useUserPortfolios, usePortfolioDetails, isUnavailablePortfolio, usePortfolioCostSummary, portfolioKeys } from '../hooks/queries/usePortfolioQuery'
 import { dashboardCopy } from '../content/uiCopy'
@@ -405,8 +408,17 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
     const deleteMyData = async () => {
         if (!publicKey) return
         setDeleting(true)
+        // Withdrawal is the newest consent decision: any consent save still in
+        // flight is superseded and cannot re-grant consent when it is acknowledged.
+        const withdrawal = beginConsentDecision(publicKey, 'withdraw')
         try {
-            await api.delete(ENDPOINTS.USER_DATA_DELETE(publicKey))
+            try {
+                await api.delete(ENDPOINTS.USER_DATA_DELETE(publicKey))
+            } catch (deleteError) {
+                failConsentDecision(publicKey, withdrawal)
+                throw deleteError
+            }
+            acknowledgeConsentDecision(publicKey, withdrawal)
             await authLogout(publicKey)
             StellarWallet.disconnect()
             setShowDeleteConfirm(false)
@@ -486,6 +498,9 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
     ]
 
     const walletType = StellarWallet.getWalletType()
+    // Same guard the rebalance review and execute mutation use.
+    const networkGuard = useNetworkExecutionGuard()
+    const networkExecutionBlocked = !!publicKey && !networkGuard.allowed
     const contractAddress = 'CCQ4LISQJFTZJKQDRJHRLXQ2UML45GVXUECN5NGSQKAT55JKAK2JAX7I'
 
     if (portfolioUnavailable) {
@@ -953,6 +968,16 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                     </button>
                 )}
 
+                {publicKey && networkGuard.reason === 'wallet-network-mismatch' && (
+                    <div className="mb-4" data-testid="dashboard-network-mismatch">
+                        <NetworkMismatchBanner
+                            configuredNetwork={networkGuard.quoteNetwork}
+                            walletNetwork={networkGuard.walletNetwork}
+                            walletType={walletType ?? undefined}
+                        />
+                    </div>
+                )}
+
                 {/* Overview Tab */}
                 {activeTab === 'overview' && (
                     <div className="grid lg:grid-cols-3 gap-6">
@@ -1195,6 +1220,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                                                 {(portfolioData as any)?.slippageTolerance != null && (
                                                     <p className="text-xs text-gray-600 dark:text-gray-400 mt-2 text-center break-words min-w-0">
                                                         Max slippage: {(portfolioData as any).slippageTolerance}% — trades above this will be rejected
+                                                    </p>
+                                                )}
+                                                {networkExecutionBlocked && (
+                                                    <p className="text-xs text-amber-700 dark:text-amber-400 mt-2 text-center break-words min-w-0" data-testid="dashboard-network-execution-disabled">
+                                                        {networkGuard.message}
                                                     </p>
                                                 )}
                                                 {(!publicKey || portfolioData?.id === 'demo') && (
