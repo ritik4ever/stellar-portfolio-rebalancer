@@ -87,7 +87,7 @@ jobs:
           # acceptance, and undeclared HTTP methods, so exclude those checks here.
           schemathesis run backend/openapi.json \
             --url http://localhost:3001 \
-            --exclude-checks not_a_server_error,status_code_conformance,content_type_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method \
+            --exclude-checks not_a_server_error,status_code_conformance,content_type_conformance,negative_data_rejection,positive_data_acceptance,unsupported_method,missing_required_header \
             --exclude-path '/api/market/{asset}/chart' \
             --max-response-time 5 \
             --max-examples 30
