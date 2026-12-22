@@ -72,7 +72,7 @@ test.describe('BulkPortfolioImport – happy path', () => {
     await goToBulkImportTab(page)
 
     // Upload the valid CSV fixture
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     // File name preview should be visible
@@ -105,7 +105,7 @@ test.describe('BulkPortfolioImport – happy path', () => {
   test('CSV preview appears after file is selected', async ({ page }) => {
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     // The component renders a preview box with the file content
@@ -155,7 +155,7 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(
       path.join(FIXTURES_DIR, 'row-errors-portfolio.csv'),
     )
@@ -208,7 +208,7 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(
       path.join(FIXTURES_DIR, 'invalid-portfolio.csv'),
     )
@@ -245,7 +245,7 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     await page.getByRole('button', { name: /^Import$/i }).click()
@@ -280,7 +280,7 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     const importBtn = page.getByRole('button', { name: /^Import$/i })

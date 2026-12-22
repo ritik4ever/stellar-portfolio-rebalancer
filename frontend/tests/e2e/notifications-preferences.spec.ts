@@ -50,7 +50,7 @@ test.describe('Notification preferences flow', () => {
 
     await expect(page.getByRole('heading', { name: /^Notifications$/i })).toBeVisible()
 
-    await page.locator('div:has-text("Email Notifications") button').first().click()
+    await page.getByRole('switch', { name: /^Email notifications$/i }).click()
     await page.getByPlaceholder('your-email@example.com').fill('e2e@example.com')
 
     const saveButton = page.getByRole('button', { name: /Save Preferences/i })
