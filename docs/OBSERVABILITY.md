@@ -450,6 +450,29 @@ Significant system actions (e.g., portfolio creations, configuration changes) ar
 
 Circuit breaker, cooldown, and concentration-limit decisions are logged as `[GUARDRAIL] <guardrail> <outcome>`. Each line has a `source`, a `reasonCode`, and diagnostic context. The `outcome` field (`allowed`, `delayed`, or `blocked`) tells operators whether work went ahead, was held back for now, or needs action. See [GUARDRAIL_OUTCOMES.md](GUARDRAIL_OUTCOMES.md) for the reason codes, the cooldown boundary contract, and example queries.
 
+### Export snapshot outcomes
+
+Portfolio exports (the JSON, CSV and PDF snapshots served from the export endpoints and from scheduled exports) log three outcomes under `[EXPORT-SNAPSHOT]`, and each record carries the same correlation id for the whole attempt:
+
+- `Export started` (`info`) — emitted before any lookup, with the format.
+- `Export completed` (`info`, `outcome: success`) — `rowsSerialized`, `bytesWritten`, `durationMs` and the `filename` handed to the caller, so one exported version can be lined up with the units it contained.
+- `Export rejected` (`warn`, `outcome: rejected`) — `reason` is one of `portfolio_not_found`, `portfolio_lookup_failed`, `history_lookup_failed` or `unsupported_format`. Nothing was written.
+- `Export interrupted mid-file` (`error`, `outcome: interrupted`) — a serialization stopped part-way through. `reason` is `serialization_failed` (row serialization threw) or `pdf_stream_failed` (the PDF document stream errored after emitting bytes), and `rowsSerialized` / `bytesWritten` say how far it got before the partial file was discarded.
+
+Every record includes `correlationId` (an `exp_` prefixed UUID, generated per attempt, or passed in by the scheduled export runner so its `[EXPORT-SCHEDULE]` lines line up with the snapshot lines) and `portfolioRef`, a 12-character SHA-256 prefix of the portfolio id. The raw portfolio id and the owner address are never logged, which keeps the records safe to keep and query: `portfolioRef` still groups every export of the same portfolio.
+
+To follow one export end to end in Loki:
+
+```logql
+{service="stellar-portfolio-backend"} |= "EXPORT-SNAPSHOT" |= "<correlationId>"
+```
+
+To find exports that stopped mid-file today:
+
+```logql
+{service="stellar-portfolio-backend"} |= "Export interrupted mid-file"
+```
+
 ### Redaction
 
 For security and compliance, sensitive fields in log payloads (like passwords, tokens, or PII) are automatically redacted before the log is printed.
