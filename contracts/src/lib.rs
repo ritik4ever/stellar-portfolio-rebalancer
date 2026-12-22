@@ -1366,18 +1366,15 @@ impl PortfolioRebalancer {
             portfolio.clone()
         };
 
-        let preview = portfolio::build_rebalance_preview(env, &portfolio_for_preview, &reflector_client)?;
+        let (preview, accepted_quotes) =
+            portfolio::build_rebalance_preview_with_quotes(env, &portfolio_for_preview, &reflector_client)?;
 
         let mut current_prices = Map::new(env);
-        let mut accepted_quotes: Map<Address, PriceData> = Map::new(env);
         for (asset, _) in portfolio.target_allocations.iter() {
             if let Some(price_data) =
                 reflector_client.lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
             {
-                current_prices.set(asset.clone(), price_data.price);
-                if let Some(accepted) = oracle::validate_price_data(env, &asset, price_data) {
-                    accepted_quotes.set(asset, accepted);
-                }
+                current_prices.set(asset, price_data.price);
             }
         }
 
@@ -1572,6 +1569,9 @@ impl PortfolioRebalancer {
         history.push(record);
         env.storage().persistent().set(&history_key, &history);
 
+        if let Some(admin) = override_admin {
+            portfolio::emit_cooldown_override(env, portfolio_id, admin, current_time);
+        }
         let snapshot = NavSnapshot {
             usd_nav: total_value,
             sequence: env.ledger().sequence(),
@@ -1595,13 +1595,8 @@ impl PortfolioRebalancer {
                 );
             }
         }
-        if has_triggered {
-            for (asset, price) in triggered.iter() {
-                stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
-            }
-        }
-        if let Some(admin) = override_admin {
-            portfolio::emit_cooldown_override(env, portfolio_id, admin, current_time);
+        for (asset, price) in triggered.iter() {
+            stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
         }
 
         portfolio::emit_portfolio_rebalanced(env, portfolio_id, current_time);
