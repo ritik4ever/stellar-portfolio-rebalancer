@@ -4,6 +4,7 @@ import { render, screen, cleanup, fireEvent, within, waitFor } from '@testing-li
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import Dashboard from './Dashboard'
 import { ApiClientError } from '../config/api'
+import { setObservedWalletNetwork } from '../utils/networkSwitchRecovery'
 
 // Dashboard calls useQueryClient() directly, so every render needs a provider.
 const renderWithClient = (ui: React.ReactElement) => {
@@ -329,6 +330,53 @@ describe('Dashboard', () => {
         expect(within(dialog).getByRole('button', { name: 'Confirm rebalance' })).toBeDisabled()
         fireEvent.keyDown(dialog, { key: 'Escape' })
         expect(review).toHaveFocus()
+    })
+
+    it('shows the same wrong-network block on the dashboard and in the rebalance review', async () => {
+        setObservedWalletNetwork('testnet')
+        vi.stubEnv('VITE_STELLAR_NETWORK', 'mainnet')
+        try {
+            const portfolio = {
+                id: 'p-1',
+                totalValue: 5000,
+                needsRebalance: true,
+                allocations: [
+                    { asset: 'XLM', target: 60, amount: 3000 },
+                    { asset: 'USDC', target: 40, amount: 2000 },
+                ],
+            }
+            queryMocks.useUserPortfolios.mockReturnValue({ data: [portfolio], isLoading: false, isError: false })
+            queryMocks.usePortfolioDetails.mockReturnValue({ data: portfolio, isLoading: false, isError: false })
+            queryMocks.useRebalancePlan.mockReturnValue({
+                data: {
+                    maxSlippagePercent: 2,
+                    estimatedFees: { xlm: 0.02, usd: 0.01, tradeCount: 1 },
+                    boundary: {
+                        trades: [{ asset: 'XLM', action: 'buy', amount: 10 }],
+                        quoteSnapshot: { feedMeta: {}, prices: { XLM: { timestamp: 1791648000 } } },
+                    },
+                },
+            })
+            queryMocks.usePrices.mockReturnValue({
+                data: { prices: { XLM: { price: 0.12, change: 1.1 }, USDC: { price: 1, change: 0 } }, feedMeta: null },
+                isLoading: false,
+            })
+
+            renderDashboard(<Dashboard onNavigate={vi.fn()} publicKey="GABC1234TEST" />)
+
+            expect(await screen.findByTestId('dashboard-network-mismatch')).toHaveTextContent(/Wallet network mismatch/)
+            const note = screen.getByTestId('dashboard-network-execution-disabled')
+            expect(note).toHaveTextContent(/quoted on Mainnet \(Public\), but your wallet is on Testnet/)
+
+            fireEvent.click(screen.getByRole('button', { name: 'Review rebalance' }))
+            const dialog = await screen.findByRole('dialog')
+            expect(within(dialog).getByTestId('rebalance-quote-network')).toHaveTextContent('Quoted on Mainnet (Public).')
+            expect(within(dialog).getByTestId('rebalance-network-guard')).toHaveAttribute('data-reason', 'wallet-network-mismatch')
+            expect(within(dialog).getByRole('button', { name: 'Confirm rebalance' })).toBeDisabled()
+        } finally {
+            setObservedWalletNetwork(null)
+            vi.unstubAllEnvs()
+        }
     })
 
     it.each([403, 404])('focuses recovery when portfolio details return %s', async (status) => {
