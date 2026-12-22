@@ -25,11 +25,17 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Frontend coverage
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
       - name: Frontend coverage
         working-directory: frontend
-        run: |
-          npm ci
-          npm run test:coverage
+        run: npm run test:coverage
 
       # Backend coverage
       - name: Backend coverage

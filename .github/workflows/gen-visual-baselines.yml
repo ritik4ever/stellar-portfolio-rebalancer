@@ -1,0 +1,79 @@
+name: Generate Visual Baselines
+
+on:
+  push:
+    branches:
+      - fix/spr-2026-417-422-419-434
+
+jobs:
+  generate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CI: 'true'
+      NODE_ENV: test
+      STELLAR_NETWORK: testnet
+      STELLAR_HORIZON_URL: https://horizon-testnet.stellar.org
+      STELLAR_CONTRACT_ADDRESS: CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+      DEMO_MODE: 'true'
+      ALLOW_DEMO_BALANCE_FALLBACK: 'true'
+      JWT_SECRET: visual-ci-jwt-secret-at-least-32-characters-long
+      DB_PATH: ./data/visual-regression.db
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        working-directory: ./frontend
+        run: npm ci
+
+      - name: Install backend dependencies
+        working-directory: ./backend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: ./frontend
+        run: npx playwright install --with-deps chromium
+
+      - name: Start backend
+        working-directory: ./backend
+        env:
+          PORT: 3001
+        run: |
+          npm run build
+          npm start &
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3001/health > /dev/null; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Backend did not become healthy on http://localhost:3001/health"
+            exit 1
+          fi
+
+      - name: Generate visual baselines
+        working-directory: ./frontend
+        env:
+          VITE_API_URL: http://localhost:3001
+          VITE_E2E_MOCK_WALLET: 'true'
+        run: npx playwright test --project=visual-regression --update-snapshots
+
+      - name: Upload visual baselines
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-baselines
+          path: frontend/tests/visual/baselines/
+          if-no-files-found: warn
+          retention-days: 7

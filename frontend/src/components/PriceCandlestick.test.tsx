@@ -21,21 +21,79 @@ vi.mock('../context/ThemeContext', () => ({
   useTheme: mocks.useTheme,
 }))
 
-vi.mock('recharts', () => ({
-  ComposedChart: ({ children, data }: any) => (
-    <div data-testid="composed-chart" data-candle-count={data.length}>{children}</div>
-  ),
-  Bar: ({ shape }: any) => <div data-testid="bar" />,
-  XAxis: () => <div data-testid="x-axis" />,
-  YAxis: () => <div data-testid="y-axis" />,
-  CartesianGrid: () => <div data-testid="cartesian-grid" />,
-  Tooltip: () => <div data-testid="tooltip" />,
-  ReferenceLine: () => <div data-testid="reference-line" />,
-  ReferenceDot: () => <div data-testid="reference-dot" />,
-  ResponsiveContainer: ({ children }: any) => (
-    <div data-testid="responsive-container">{children}</div>
-  ),
-}))
+vi.mock('recharts', async () => {
+  const React = await import('react')
+  const chartChild = (children: any, data: any) =>
+    React.Children.map(children, (child: any) =>
+      React.isValidElement(child) ? React.cloneElement(child as any, { __chartData: data }) : child,
+    )
+  const ComposedChart = ({ children, data }: any) => (
+    <div data-testid="composed-chart" data-candle-count={data.length}>
+      {chartChild(children, data)}
+    </div>
+  )
+  const Bar = ({ shape, __chartData }: any) => {
+    if (typeof shape === 'function' && __chartData?.length) {
+      const first = __chartData[0]
+      return (
+        <svg data-testid="bar">
+          {__chartData.map((payload: any, i: number) => (
+            <React.Fragment key={i}>
+              {shape({ x: i * 10, width: i === 0 ? 0 : 12, payload })}
+            </React.Fragment>
+          ))}
+          <React.Fragment key="empty">{shape({})}</React.Fragment>
+          <React.Fragment key="zero">{shape({ payload: { ...first, _priceRange: 0 } })}</React.Fragment>
+          <React.Fragment key="nan">{shape({ payload: { ...first, _priceRange: Number.NaN } })}</React.Fragment>
+        </svg>
+      )
+    }
+    return <div data-testid="bar" />
+  }
+  const Tooltip = ({ content, __chartData }: any) => {
+    if (!content) return null
+    const items = __chartData ?? []
+    const renderWith = (active: boolean, payload: any[]) =>
+      React.cloneElement(content, { active, payload })
+    return (
+      <div data-testid="tooltip">
+        {items.map((item: any, i: number) => (
+          <React.Fragment key={i}>{renderWith(true, [{ payload: item }])}</React.Fragment>
+        ))}
+        <React.Fragment key="null">{renderWith(true, [{ payload: null }])}</React.Fragment>
+        <React.Fragment key="empty">{renderWith(true, [])}</React.Fragment>
+        <React.Fragment key="inactive">
+          {renderWith(false, items.length ? [{ payload: items[0] }] : [])}
+        </React.Fragment>
+      </div>
+    )
+  }
+  const XAxis = ({ tickFormatter }: any) => (
+    <div data-testid="x-axis">
+      {tickFormatter ? String(tickFormatter(Number.NaN)) + String(tickFormatter(1700000000000)) : null}
+    </div>
+  )
+  const YAxis = ({ tickFormatter }: any) => (
+    <div data-testid="y-axis">
+      {tickFormatter
+        ? [Number.NaN, 0.5, 5, 1500].map((v) => String(tickFormatter(v))).join('|')
+        : null}
+    </div>
+  )
+  return {
+    ComposedChart,
+    Bar,
+    XAxis,
+    YAxis,
+    CartesianGrid: () => <div data-testid="cartesian-grid" />,
+    Tooltip,
+    ReferenceLine: () => <div data-testid="reference-line" />,
+    ReferenceDot: () => <div data-testid="reference-dot" />,
+    ResponsiveContainer: ({ children }: any) => (
+      <div data-testid="responsive-container">{children}</div>
+    ),
+  }
+})
 
 const CANDLES_1H = Array.from({ length: 24 }, (_, i) => ({
   time: Date.now() - (23 - i) * 3600000,
@@ -207,5 +265,145 @@ describe('PriceCandlestick', () => {
       expect(refetch).toHaveBeenCalled()
     })
   })
-})
 
+  it('renders custom candles and tooltips across price and volume ranges in dark mode', () => {
+    mocks.useTheme.mockReturnValue({ isDark: true })
+    const now = Date.now()
+    const HOUR = 3600000
+    const candles = [
+      { time: now - 3 * HOUR, open: 0, high: 0.01, low: 0, close: 0, volume: 0 },
+      { time: now - 2 * HOUR, open: 1, high: 1500, low: 0.5, close: 0.5, volume: 2_500_000 },
+      { time: now - HOUR, open: 1, high: 2, low: 0.5, close: 2, volume: 5000 },
+      { time: now, open: 2, high: 2.5, low: 1.5, close: 2.2, volume: 500 },
+    ]
+    mocks.usePriceCandlestick.mockReturnValue({
+      data: { asset: 'XLM', interval: '1D', candles },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+      dataUpdatedAt: Date.now(),
+    })
+    render(<PriceCandlestick asset="XLM" />)
+    expect(screen.getByTestId('bar')).toBeTruthy()
+    expect(screen.getByTestId('tooltip')).toBeTruthy()
+    expect(screen.getByTestId('y-axis').textContent).toContain('—')
+  })
+
+  it('shows portfolio creation marker and interactive rebalance events', () => {
+    mocks.useTheme.mockReturnValue({ isDark: true })
+    sessionStorage.setItem('priceCandlestickInterval', '1H')
+    const base = new Date()
+    base.setUTCMinutes(0, 0, 0)
+    const t = base.getTime()
+    const HOUR = 3600000
+    const candles = [4, 3, 2, 1, 0].map((h) => ({
+      time: t - h * HOUR,
+      open: 1,
+      high: 1.2,
+      low: 0.8,
+      close: 1.1,
+      volume: 100,
+    }))
+    mocks.usePriceCandlestick.mockReturnValue({
+      data: { asset: 'XLM', interval: '1H', candles },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    })
+    const events = [
+      { id: 'ev-1', timestamp: new Date(t - HOUR).toISOString(), status: 'completed', trades: 2, gasUsed: '0.01 XLM', trigger: 'scheduled', details: { foo: 'bar' } },
+      { id: 'ev-2', timestamp: new Date(t - 2 * HOUR).toISOString(), status: 'failed', details: {} },
+      { id: 'ev-3', timestamp: new Date(t).toISOString(), status: 'pending', trades: 3, trigger: 'manual' },
+      { id: 'ev-4', timestamp: new Date(t - 10 * HOUR).toISOString(), status: 'completed', trades: 1, trigger: 'old' },
+      { id: 'ev-5', timestamp: 'invalid', status: 'completed', trades: 1, trigger: 'bad' },
+    ]
+    mocks.useRebalanceHistory.mockReturnValue({
+      data: { history: events },
+      isLoading: false,
+      error: null,
+    })
+    const onRebalanceClick = vi.fn()
+    render(
+      <PriceCandlestick
+        asset="XLM"
+        portfolioCreatedAt={new Date(t - 2 * HOUR).toISOString()}
+        portfolioId="p1"
+        onRebalanceClick={onRebalanceClick}
+      />,
+    )
+    expect(screen.getByText(/Portfolio created/)).toBeTruthy()
+    const eventButtons = screen.getAllByRole('button', { name: /Rebalance event on/ })
+    expect(eventButtons.length).toBe(3)
+    eventButtons.forEach((button, index) => {
+      fireEvent.click(button)
+      expect(screen.getByRole('region', { name: 'Rebalance event detail' })).toBeTruthy()
+      if (index === 0) expect(screen.getByText(/More details/)).toBeTruthy()
+      fireEvent.click(button)
+      expect(screen.queryByRole('region', { name: 'Rebalance event detail' })).toBeNull()
+    })
+    expect(onRebalanceClick).toHaveBeenCalledTimes(6)
+  })
+
+  it('handles flat weekly candles with zero price range', () => {
+    sessionStorage.setItem('priceCandlestickInterval', '1W')
+    const now = Date.now()
+    const WEEK = 7 * 86400000
+    const flat = (time: number) => ({ time, open: 1, high: 1, low: 1, close: 1, volume: 0 })
+    mocks.usePriceCandlestick.mockReturnValue({
+      data: { asset: 'XLM', interval: '1W', candles: [flat(now - 2 * WEEK), flat(now - WEEK), flat(now)] },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    })
+    render(<PriceCandlestick asset="XLM" />)
+    expect(screen.getByText('XLM Price')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Show 1W interval' }).getAttribute('aria-pressed')).toBe('true')
+    expect(screen.getByTestId('bar')).toBeTruthy()
+  })
+
+  it('handles an invalid persisted interval and empty candle data', () => {
+    sessionStorage.setItem('priceCandlestickInterval', '4H')
+    mocks.usePriceCandlestick.mockReturnValue({
+      data: { asset: 'XLM', interval: '1D', candles: [] },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    })
+    render(<PriceCandlestick asset="XLM" />)
+    expect(screen.getByText(/No price data available for XLM \/ 1D/)).toBeTruthy()
+    expect(sessionStorage.getItem('priceCandlestickInterval')).toBe('1D')
+  })
+
+  it('reports multiple gaps and a single trailing stale interval', () => {
+    sessionStorage.setItem('priceCandlestickInterval', '1H')
+    const base = new Date()
+    base.setUTCMinutes(0, 0, 0)
+    const t = base.getTime()
+    const HOUR = 3600000
+    const mk = (h: number) => ({
+      time: t - h * HOUR,
+      open: 1,
+      high: 1.2,
+      low: 0.8,
+      close: 1.1,
+      volume: 100,
+    })
+    mocks.usePriceCandlestick.mockReturnValue({
+      data: { asset: 'XLM', interval: '1H', candles: [mk(11), mk(9), mk(7), mk(2)] },
+      isLoading: false,
+      isError: false,
+      isFetching: false,
+      refetch: vi.fn(),
+    })
+    render(<PriceCandlestick asset="XLM" />)
+    const gaps = screen.getByTestId('candlestick-gaps')
+    expect(gaps.textContent).toMatch(/across 3 gaps/)
+    const stale = screen.getByTestId('candlestick-stale')
+    expect(stale.getAttribute('data-trailing-missing')).toBe('1')
+    expect(stale.textContent).toMatch(/1 interval behind/)
+  })
+})
