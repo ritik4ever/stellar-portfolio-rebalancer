@@ -1,3 +1,4 @@
+import { createHash, randomUUID } from 'node:crypto'
 import type { Portfolio } from '../types/index.js'
 import type { RebalanceEvent } from './rebalanceHistory.js'
 import { portfolioStorage } from './portfolioStorage.js'
@@ -18,6 +19,84 @@ import {
 } from '../db/exportScheduleDb.js'
 
 const EXPORT_HISTORY_LIMIT = 10_000
+
+/**
+ * Export snapshot tracing (#2483).
+ *
+ * One correlation id covers a single export attempt from start to finish, so an
+ * operator can line up one exported version with the units it contained without
+ * ever seeing the portfolio owner's address or the raw portfolio id in the log
+ * stream. Only a redacted portfolio reference is logged.
+ */
+export type ExportSnapshotFormat = 'json' | 'csv' | 'pdf'
+
+export type ExportSnapshotOutcome = 'success' | 'rejected' | 'interrupted'
+
+export interface ExportSnapshotTrace {
+    correlationId: string
+    portfolioRef: string
+    format: ExportSnapshotFormat
+}
+
+/** New correlation id for one export attempt. */
+export function createExportCorrelationId(): string {
+    return `exp_${randomUUID()}`
+}
+
+/**
+ * Redacted portfolio reference: stable enough to group exports of the same
+ * portfolio, short enough that it does not identify the owner.
+ */
+export function redactPortfolioId(portfolioId: string): string {
+    return createHash('sha256').update(String(portfolioId)).digest('hex').slice(0, 12)
+}
+
+export function createExportSnapshotTrace(
+    portfolioId: string,
+    format: ExportSnapshotFormat,
+    correlationId?: string
+): ExportSnapshotTrace {
+    return {
+        correlationId: correlationId ?? createExportCorrelationId(),
+        portfolioRef: redactPortfolioId(portfolioId),
+        format,
+    }
+}
+
+function describeError(error: unknown): string {
+    if (error instanceof Error) return error.message
+    return String(error)
+}
+
+/**
+ * Record one export outcome. `success` and `rejected` close the attempt;
+ * `interrupted` marks a serialization that stopped part-way through the file.
+ */
+export function logExportSnapshotOutcome(
+    trace: ExportSnapshotTrace,
+    outcome: ExportSnapshotOutcome,
+    fields: Record<string, unknown> = {}
+): void {
+    const payload = {
+        ...fields,
+        correlationId: trace.correlationId,
+        portfolioRef: trace.portfolioRef,
+        format: trace.format,
+        outcome,
+    }
+
+    if (outcome === 'success') {
+        logger.info('[EXPORT-SNAPSHOT] Export completed', payload)
+        return
+    }
+
+    if (outcome === 'rejected') {
+        logger.warn('[EXPORT-SNAPSHOT] Export rejected', payload)
+        return
+    }
+
+    logger.error('[EXPORT-SNAPSHOT] Export interrupted mid-file', payload)
+}
 
 export interface ExportJsonPayload {
     exportedAt: string
@@ -46,12 +125,16 @@ const csvEscape = (v: unknown): string => {
     return s
 }
 
-export function buildExportCsv(history: RebalanceEvent[]): string {
+export function buildExportCsv(
+    history: RebalanceEvent[],
+    onRowSerialized?: (rowsSerialized: number) => void
+): string {
     const headers = [
         'id', 'portfolioId', 'timestamp', 'trigger', 'trades', 'gasUsed', 'status',
         'eventSource', 'onChainTxHash', 'isAutomatic', 'fromAsset', 'toAsset', 'amount'
     ]
-    const rows = history.map((e) => [
+    const rows = history.map((e, index) => {
+        const row = [
         e.id,
         e.portfolioId,
         e.timestamp,
@@ -65,7 +148,10 @@ export function buildExportCsv(history: RebalanceEvent[]): string {
         e.details?.fromAsset ?? '',
         e.details?.toAsset ?? '',
         e.details?.amount ?? ''
-    ])
+        ]
+        onRowSerialized?.(index + 1)
+        return row
+    })
     const head = headers.join(',')
     const body = rows.map((r) => r.map(csvEscape).join(',')).join('\n')
     return `${head}\n${body}\n`
@@ -74,14 +160,38 @@ export function buildExportCsv(history: RebalanceEvent[]): string {
 export async function buildExportPdf(
     portfolio: Portfolio,
     history: RebalanceEvent[],
-    prices?: Record<string, { price?: number }>
+    prices?: Record<string, { price?: number }>,
+    onInterrupted?: (bytesWritten: number, error: unknown) => void
 ): Promise<Buffer> {
     return new Promise((resolve, reject) => {
         const doc = new PDFDocument({ margin: 50 })
         const chunks: Buffer[] = []
+        const bytesWritten = () => chunks.reduce((total, chunk) => total + chunk.length, 0)
         doc.on('data', (chunk: Buffer) => chunks.push(chunk))
         doc.on('end', () => resolve(Buffer.concat(chunks)))
-        doc.on('error', reject)
+        doc.on('error', (error: unknown) => {
+            onInterrupted?.(bytesWritten(), error)
+            reject(error)
+        })
+
+        try {
+            renderPdfBody(doc, portfolio, history, prices)
+        } catch (error) {
+            onInterrupted?.(bytesWritten(), error)
+            reject(error)
+            return
+        }
+
+        doc.end()
+    })
+}
+
+function renderPdfBody(
+    doc: PDFKit.PDFDocument,
+    portfolio: Portfolio,
+    history: RebalanceEvent[],
+    prices?: Record<string, { price?: number }>
+): void {
 
         const exportedAt = new Date().toISOString()
 
@@ -172,9 +282,6 @@ export async function buildExportPdf(
         doc.fontSize(9).text('This report was generated for GDPR data portability. Include portfolio ID and export timestamp when contacting support.', {
             align: 'center'
         })
-
-        doc.end()
-    })
 }
 
 export interface ExportResult {
@@ -185,51 +292,141 @@ export interface ExportResult {
 
 export async function getPortfolioExport(
     portfolioId: string,
-    format: 'json' | 'csv' | 'pdf'
+    format: 'json' | 'csv' | 'pdf',
+    options: { correlationId?: string } = {}
 ): Promise<ExportResult | null> {
-    const portfolio = await portfolioStorage.getPortfolio(portfolioId)
-    if (!portfolio) return null
+    const trace = createExportSnapshotTrace(portfolioId, format, options.correlationId)
+    const startedAt = Date.now()
 
-    const history = await rebalanceHistoryService.getRebalanceHistory(portfolioId, EXPORT_HISTORY_LIMIT)
+    logger.info('[EXPORT-SNAPSHOT] Export started', {
+        correlationId: trace.correlationId,
+        portfolioRef: trace.portfolioRef,
+        format: trace.format,
+    })
+
+    let portfolio: Portfolio | null | undefined
+    try {
+        portfolio = await portfolioStorage.getPortfolio(portfolioId)
+    } catch (error) {
+        logExportSnapshotOutcome(trace, 'rejected', {
+            reason: 'portfolio_lookup_failed',
+            durationMs: Date.now() - startedAt,
+            error: describeError(error),
+        })
+        throw error
+    }
+
+    if (!portfolio) {
+        logExportSnapshotOutcome(trace, 'rejected', {
+            reason: 'portfolio_not_found',
+            durationMs: Date.now() - startedAt,
+        })
+        return null
+    }
+
+    let history: RebalanceEvent[]
+    try {
+        history = await rebalanceHistoryService.getRebalanceHistory(portfolioId, EXPORT_HISTORY_LIMIT)
+    } catch (error) {
+        logExportSnapshotOutcome(trace, 'rejected', {
+            reason: 'history_lookup_failed',
+            durationMs: Date.now() - startedAt,
+            error: describeError(error),
+        })
+        throw error
+    }
+
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
     const safeId = portfolioId.slice(0, 8)
+    let rowsSerialized = 0
+    let bytesWritten = 0
 
-    if (format === 'json') {
-        const payload = buildExportJson(portfolio, history)
-        return {
-            contentType: 'application/json; charset=utf-8',
-            filename: `portfolio-${safeId}-export-${timestamp}.json`,
-            body: JSON.stringify(payload, null, 2)
+    try {
+        if (format === 'json') {
+            const payload = buildExportJson(portfolio, history)
+            rowsSerialized = payload.rebalanceHistory.length
+            const body = JSON.stringify(payload, null, 2)
+            bytesWritten = Buffer.byteLength(body, 'utf8')
+            const result: ExportResult = {
+                contentType: 'application/json; charset=utf-8',
+                filename: `portfolio-${safeId}-export-${timestamp}.json`,
+                body
+            }
+            logExportSnapshotOutcome(trace, 'success', {
+                rowsSerialized,
+                bytesWritten,
+                durationMs: Date.now() - startedAt,
+                filename: result.filename,
+            })
+            return result
         }
+
+        if (format === 'csv') {
+            const csv = buildExportCsv(history, (rows) => { rowsSerialized = rows })
+            bytesWritten = Buffer.byteLength(csv, 'utf8')
+            const result: ExportResult = {
+                contentType: 'text/csv; charset=utf-8',
+                filename: `portfolio-${safeId}-export-${timestamp}.csv`,
+                body: csv
+            }
+            logExportSnapshotOutcome(trace, 'success', {
+                rowsSerialized,
+                bytesWritten,
+                durationMs: Date.now() - startedAt,
+                filename: result.filename,
+            })
+            return result
+        }
+
+        if (format === 'pdf') {
+            let prices: Record<string, { price?: number }> = {}
+            try {
+                const reflector = new ReflectorService()
+                const p = await reflector.getCurrentPrices()
+                prices = p as Record<string, { price?: number }>
+            } catch (err) {
+                logger.warn('Export PDF: could not fetch prices', { error: err })
+            }
+            rowsSerialized = history.length
+            const buffer = await buildExportPdf(portfolio, history, prices, (partialBytes, error) => {
+                logExportSnapshotOutcome(trace, 'interrupted', {
+                    reason: 'pdf_stream_failed',
+                    rowsSerialized,
+                    bytesWritten: partialBytes,
+                    durationMs: Date.now() - startedAt,
+                    error: describeError(error),
+                })
+            })
+            bytesWritten = buffer.length
+            const result: ExportResult = {
+                contentType: 'application/pdf',
+                filename: `portfolio-${safeId}-export-${timestamp}.pdf`,
+                body: buffer
+            }
+            logExportSnapshotOutcome(trace, 'success', {
+                rowsSerialized,
+                bytesWritten,
+                durationMs: Date.now() - startedAt,
+                filename: result.filename,
+            })
+            return result
+        }
+
+        logExportSnapshotOutcome(trace, 'rejected', {
+            reason: 'unsupported_format',
+            durationMs: Date.now() - startedAt,
+        })
+        return null
+    } catch (error) {
+        logExportSnapshotOutcome(trace, 'interrupted', {
+            reason: 'serialization_failed',
+            rowsSerialized,
+            bytesWritten,
+            durationMs: Date.now() - startedAt,
+            error: describeError(error),
+        })
+        throw error
     }
-
-    if (format === 'csv') {
-        const csv = buildExportCsv(history)
-        return {
-            contentType: 'text/csv; charset=utf-8',
-            filename: `portfolio-${safeId}-export-${timestamp}.csv`,
-            body: csv
-        }
-    }
-
-    if (format === 'pdf') {
-        let prices: Record<string, { price?: number }> = {}
-        try {
-            const reflector = new ReflectorService()
-            const p = await reflector.getCurrentPrices()
-            prices = p as Record<string, { price?: number }>
-        } catch (err) {
-            logger.warn('Export PDF: could not fetch prices', { error: err })
-        }
-        const buffer = await buildExportPdf(portfolio, history, prices)
-        return {
-            contentType: 'application/pdf',
-            filename: `portfolio-${safeId}-export-${timestamp}.pdf`,
-            body: buffer
-        }
-    }
-
-    return null
 }
 
 // ── recurring scheduled exports (#1411) ──────────────────────────────────────
@@ -294,8 +491,11 @@ export function listDueExportSchedules(asOf?: string): ExportSchedule[] {
 export async function runScheduledExport(
     schedule: ExportSchedule,
 ): Promise<ScheduledExportRunResult> {
+    // One correlation id per scheduled run, so the schedule log lines and the
+    // export snapshot lines for the same delivery can be read together.
+    const correlationId = createExportCorrelationId()
     try {
-        const result = await getPortfolioExport(schedule.portfolioId, schedule.format)
+        const result = await getPortfolioExport(schedule.portfolioId, schedule.format, { correlationId })
 
         if (!result) {
             // The portfolio is gone — disable rather than fail on every tick.
@@ -347,6 +547,7 @@ export async function runScheduledExport(
         logger.info('[EXPORT-SCHEDULE] Export emailed', {
             portfolioId: schedule.portfolioId,
             filename: result.filename,
+            correlationId,
         })
 
         return {
@@ -365,6 +566,7 @@ export async function runScheduledExport(
         logger.error('[EXPORT-SCHEDULE] Export run failed', {
             portfolioId: schedule.portfolioId,
             error: message,
+            correlationId,
         })
         return { portfolioId: schedule.portfolioId, status: 'failed', reason: message }
     }
