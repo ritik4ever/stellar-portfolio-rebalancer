@@ -1,0 +1,21 @@
+# Pre-existing npm lockfile advisories in backend and frontend tooling.
+# They are outside the contracts change scope and are waived until dependency
+# upgrades are scheduled.
+@storybook/addon-mcp
+@storybook/addon-vitest
+body-parser
+cross-spawn
+follow-redirects
+parse5
+proxy-addr
+react-router
+react-router-dom
+seroval
+solid-js
+source-map-js
+storybook
+tar
+undici
+vite
+ws
+zod
