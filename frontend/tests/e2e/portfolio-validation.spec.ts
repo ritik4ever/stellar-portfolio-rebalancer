@@ -22,7 +22,7 @@ test.describe('Portfolio validation edge cases', () => {
     await expect(page.getByText(/over — reduce allocations/i)).toBeVisible()
     await expect(submit).toBeDisabled()
 
-    await page.getByRole('button', { name: /Balanced/i }).click()
+    await page.getByRole('button', { name: /^Balanced/ }).first().click()
     await expect(page.getByText(/Allocations sum to 100%/i)).toBeVisible()
     await expect(submit).toBeEnabled()
   })

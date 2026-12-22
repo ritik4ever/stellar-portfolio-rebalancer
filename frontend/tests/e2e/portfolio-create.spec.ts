@@ -27,7 +27,7 @@ test.describe('Portfolio Creation Flow', () => {
     await expect(page.getByText(/5% over — reduce allocations/i)).toBeVisible();
 
     // 5. Use Preset Quick Start to get valid allocations
-    await page.getByRole('button', { name: /Balanced/i }).click();
+    await page.getByRole('button', { name: /^Balanced/ }).first().click();
 
     // Now Total = 100, wait to verify message changes to success
     await expect(page.getByText(/Allocations sum to 100% ✓/i)).toBeVisible();

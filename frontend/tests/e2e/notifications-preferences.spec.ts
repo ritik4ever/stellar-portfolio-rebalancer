@@ -46,7 +46,7 @@ test.describe('Notification preferences flow', () => {
     await connectMockWallet(page)
 
     await expect(page.getByRole('heading', { name: /Portfolio Dashboard/i })).toBeVisible({ timeout: 10000 })
-    await page.getByRole('button', { name: /Notifications/i }).click()
+    await page.getByRole('button', { name: /Notifications section/i }).click()
 
     await expect(page.getByRole('heading', { name: /^Notifications$/i })).toBeVisible()
 
