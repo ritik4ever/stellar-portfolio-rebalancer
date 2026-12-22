@@ -29,6 +29,7 @@ import { useTheme } from '../context/ThemeContext'
 import { usePriceCandlestick } from '../hooks/queries/usePriceCandlestickQuery'
 import { useRebalanceHistory } from '../hooks/queries/useHistoryQuery'
 import type { OHLCVCandle, CandlestickInterval } from '../hooks/queries/usePriceCandlestickQuery'
+import { describeCandleFreshness, findCandleGaps } from '../utils/candleGaps'
 
 // ── types ──────────────────────────────────────────────────────────────────────
 
@@ -242,7 +243,22 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
         } catch { /* ignore */ }
     }, [interval])
 
-    const { data: chartData, isLoading, isError, refetch } = usePriceCandlestick(asset, interval)
+    const {
+        data: queryData,
+        isLoading: queryLoading,
+        isFetching,
+        isError,
+        refetch,
+        dataUpdatedAt,
+    } = usePriceCandlestick(asset, interval)
+    // Only render a batch that belongs to the asset and interval currently
+    // selected (and persisted). An older batch from before a range switch, or a
+    // late response for another range, is treated as "still loading".
+    const chartData = queryData && queryData.asset === asset && queryData.interval === interval
+        ? queryData
+        : undefined
+    const isLoading = queryLoading || (!chartData && !isError && !!isFetching)
+    const batchMismatch = !chartData && !isLoading && !isError && queryData !== undefined
     const { data: historyResult } = useRebalanceHistory(portfolioId, 1, 100)
 
     const rebalanceEvents: RebalanceEvent[] = useMemo(
@@ -349,6 +365,32 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
         )
     }
 
+    // ── Batch for another range/asset (not shown under this label) ───────────
+    if (batchMismatch) {
+        return (
+            <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm">
+                <div className="flex flex-col items-center justify-center gap-3 text-gray-500 dark:text-gray-400"
+                    style={{ height: CHART_HEIGHT }}
+                    role="status"
+                    data-testid="candlestick-batch-mismatch"
+                >
+                    <AlertCircle className="w-10 h-10 text-amber-400" />
+                    <p className="text-sm text-center">
+                        The latest price batch is for a different range ({queryData?.interval}), so it is not shown as {interval}.
+                    </p>
+                    <button
+                        type="button"
+                        onClick={() => refetch()}
+                        className="flex items-center gap-1 px-3 py-1.5 text-sm rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 transition-colors focus-visible:ring-2 focus-visible:ring-blue-500"
+                    >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        Load {interval} candles
+                    </button>
+                </div>
+            </div>
+        )
+    }
+
     // ── Empty state ──────────────────────────────────────────────────────────
     if (enriched.length === 0) {
         return (
@@ -383,6 +425,12 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
             return { ev, ts, snapped }
         })
         .filter(({ ts, snapped }) => snapped !== null && ts >= minTime && ts <= maxTime)
+
+    const gaps = findCandleGaps(chartData?.candles ?? [], interval)
+    const missingCandles = gaps.reduce((sum, g) => sum + g.missing, 0)
+    const largestGap = gaps.reduce<typeof gaps[number] | null>((max, g) => (!max || g.missing > max.missing ? g : max), null)
+    const freshness = describeCandleFreshness(chartData?.candles ?? [], interval)
+    const formatStamp = (ts: number) => new Date(ts).toLocaleString(undefined, INTERVAL_LABEL_FORMAT[interval])
 
     const lastCandle = enriched[enriched.length - 1]
     const lastClose = lastCandle?.close ?? 0
@@ -445,10 +493,55 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
                 </div>
             </div>
 
+            {/* ── Data coverage: source timestamp, gaps, staleness ── */}
+            <div className="space-y-1 text-xs" data-testid="candlestick-coverage">
+                <p className="text-gray-500 dark:text-gray-400" data-testid="candlestick-source">
+                    {freshness.latestCandleAt !== null && (
+                        <>
+                            Latest {interval} candle:{' '}
+                            <time dateTime={new Date(freshness.latestCandleAt).toISOString()}>
+                                {formatStamp(freshness.latestCandleAt)}
+                            </time>
+                        </>
+                    )}
+                    {dataUpdatedAt ? (
+                        <>
+                            {' · '}fetched{' '}
+                            <time dateTime={new Date(dataUpdatedAt).toISOString()}>
+                                {new Date(dataUpdatedAt).toLocaleTimeString()}
+                            </time>
+                        </>
+                    ) : null}
+                </p>
+                {missingCandles > 0 && largestGap && (
+                    <p
+                        role="status"
+                        className="text-amber-700 dark:text-amber-400"
+                        data-testid="candlestick-gaps"
+                        data-missing={missingCandles}
+                    >
+                        {missingCandles} {interval} candle{missingCandles === 1 ? '' : 's'} missing in this range
+                        {gaps.length > 1 ? ` across ${gaps.length} gaps` : ''}. Gaps are left blank, not interpolated
+                        (largest: {formatStamp(largestGap.after)} → {formatStamp(largestGap.before)}).
+                    </p>
+                )}
+                {freshness.stale && (
+                    <p
+                        role="status"
+                        className="text-amber-700 dark:text-amber-400"
+                        data-testid="candlestick-stale"
+                        data-trailing-missing={freshness.trailingMissing}
+                    >
+                        The newest {interval} candle is {freshness.trailingMissing} interval{freshness.trailingMissing === 1 ? '' : 's'} behind;
+                        the price source may be delayed, so recent movement is not shown.
+                    </p>
+                )}
+            </div>
+
             {/* ── Chart ── */}
             <div
                 role="img"
-                aria-label={`${asset} OHLCV candlestick chart, ${interval} interval, ${enriched.length} candles. Last close: ${formatPrice(lastClose)}.`}
+                aria-label={`${asset} OHLCV candlestick chart, ${interval} interval, ${enriched.length} candles${missingCandles > 0 ? `, ${missingCandles} missing` : ''}. Last close: ${formatPrice(lastClose)}.`}
             >
                 <ResponsiveContainer width="100%" height={CHART_HEIGHT}>
                     <ComposedChart
