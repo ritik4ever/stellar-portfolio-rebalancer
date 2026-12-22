@@ -11,7 +11,7 @@ interface RateLimitMetrics {
     lastReset: Date
 }
 
-// ── consumption tracking (dashboard) ───────────────────────────────────────────
+
 
 export type RateLimitIdentifierType = 'ip' | 'apiKey'
 
@@ -24,7 +24,7 @@ export interface RateLimitConsumptionEntry {
     consumed: number
     limit: number
     remaining: number
-    /** Fraction of the limit consumed, 0–1+, rounded to 4 decimals. */
+    
     utilization: number
     throttledCount: number
     status: RateLimitStatus

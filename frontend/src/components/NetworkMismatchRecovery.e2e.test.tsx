@@ -58,7 +58,7 @@ import { NetworkMismatchBanner } from './NetworkMismatchBanner'
 import RebalanceConfirm from './RebalanceConfirm'
 import { useNetworkDetection } from '../hooks/useNetworkDetection'
 import { getConfiguredNetwork } from '../utils/networkDetection'
-import { getNetworkExecutionGuard, loadNetworkSwitchRecord } from '../utils/networkSwitchRecovery'
+import { getNetworkExecutionGuard, loadNetworkSwitchRecord, setObservedWalletNetwork } from '../utils/networkSwitchRecovery'
 
 function NetworkPoller() {
     useNetworkDetection()
@@ -86,6 +86,7 @@ beforeEach(() => {
 afterEach(() => {
     cleanup()
     sessionStorage.clear()
+    setObservedWalletNetwork(null)
     vi.unstubAllEnvs()
     vi.useRealTimers()
 })
@@ -95,9 +96,14 @@ describe('Network mismatch recovery — wallet on testnet, mainnet quote, switch
         expect(getConfiguredNetwork()).toBe('mainnet')
         render(<Harness />)
 
-        // Before any switch attempt behaviour is unchanged: the plan can be confirmed.
+        // The quote is bound to mainnet, and with the wallet on testnet execution is
+        // disabled before any switch attempt: the network check alone blocks it.
+        expect(screen.getByTestId('rebalance-quote-network')).toHaveTextContent('Quoted on Mainnet (Public).')
         await userEvent.click(screen.getByRole('checkbox', { name: /i reviewed the planned trades/i }))
-        expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeEnabled()
+        const before = await screen.findByTestId('rebalance-network-guard')
+        expect(before).toHaveAttribute('data-reason', 'wallet-network-mismatch')
+        expect(before).toHaveTextContent(/quoted on Mainnet \(Public\).*wallet is on Testnet/)
+        expect(screen.getByRole('button', { name: /confirm rebalance/i })).toBeDisabled()
 
         await userEvent.click(screen.getByRole('button', { name: /switch to mainnet/i }))
 

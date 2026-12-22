@@ -367,7 +367,28 @@ pub fn emit_portfolio_rebalanced(env: &Env, portfolio_id: u64, timestamp: u64) {
     );
 }
 
-
+/// Emits the canonical detailed event once a rebalance's state has been committed.
+/// `trades` contains the signed committed delta for each asset, keyed by asset address.
+pub fn emit_rebalance_committed(
+    env: &Env,
+    portfolio_id: u64,
+    timestamp: u64,
+    trades: &Map<Address, i128>,
+    resulting_balances: &Map<Address, i128>,
+    total_fee_paid: i128,
+) {
+    env.events().publish(
+        (
+            symbol_short!("portfolio"),
+            Symbol::new(env, "rebalance_committed"),
+        ),
+        (
+            portfolio_id,
+            timestamp,
+            trades.clone(),
+            resulting_balances.clone(),
+            total_fee_paid,
+        ),
     );
 }
 
@@ -393,4 +414,35 @@ pub fn emit_dca_executed(env: &Env, portfolio_id: u64, amount: i128, purchases: 
 
 pub fn validate_slippage_policy_version(version: u32) -> bool {
     version == CURRENT_SLIPPAGE_POLICY_VERSION
+}
+
+#[cfg(test)]
+mod rebalance_event_tests {
+    use super::*;
+    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
+
+    #[test]
+    fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let mut trades = Map::new(&env);
+        trades.set(asset.clone(), -25i128);
+        let mut resulting_balances = Map::new(&env);
+        resulting_balances.set(asset.clone(), 75i128);
+
+        emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        let expected_topics = soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "portfolio").into_val(&env),
+            Symbol::new(&env, "rebalance_committed").into_val(&env),
+        ];
+        let expected_data = (17u64, 1234u64, trades, resulting_balances, 2i128).into_val(&env);
+
+        assert_eq!(topics, expected_topics);
+        assert_eq!(data, expected_data);
+    }
 }

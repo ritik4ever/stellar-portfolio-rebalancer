@@ -474,6 +474,26 @@ pub enum Error {
     TooManyPortfolios = 44,
 }
 
+pub(crate) fn prepare_rebalance_amount(
+    amount: i128,
+    fee_bps: u32,
+    current_balance: i128,
+) -> Result<(i128, i128, i128), Error> {
+    let absolute_amount = amount.checked_abs().ok_or(Error::ArithmeticOverflow)?;
+    let fee_amount = absolute_amount
+        .checked_mul(fee_bps as i128)
+        .ok_or(Error::ArithmeticOverflow)?
+        / 10_000;
+    let effective_amount = amount
+        .checked_sub(fee_amount)
+        .ok_or(Error::ArithmeticOverflow)?;
+    let resulting_balance = current_balance
+        .checked_add(effective_amount)
+        .ok_or(Error::ArithmeticOverflow)?;
+
+    Ok((absolute_amount, fee_amount, resulting_balance))
+}
+
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BatchRebalanceResult {
