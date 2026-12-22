@@ -386,39 +386,8 @@ pub fn emit_portfolio_rebalanced(env: &Env, portfolio_id: u64, timestamp: u64) {
     );
 }
 
-/// Emits a `("portfolio", "alloc_upd")` event when target allocations are updated.
-///
-/// Emitted data:
-/// - Topic[0]: `symbol_short!("portfolio")`
-/// - Topic[1]: `Symbol::new(env, "alloc_upd")`
-/// - Data: `(portfolio_id: u64, old_allocations: Map<Address, u32>, new_allocations: Map<Address, u32>)`
-///
-/// Ordering & atomicity guarantees:
-/// - Emitted strictly once, immediately following committed persistence to storage (`DataKey::PortfolioV2`).
-/// - If validation of the target-weight invariant fails (sum != 10,000 bps, asset weight outside 1..=10,000 bps)
-///   or authorization fails, no event is emitted, and stored weights, balances, and contract funds remain unchanged.
-/// - Allows off-chain consumers to reconstruct both prior and new target allocations unambiguously.
-pub fn emit_allocation_updated(
-    env: &Env,
-    portfolio_id: u64,
-    old_allocations: Map<Address, u32>,
-    new_allocations: Map<Address, u32>,
-) {
-    env.events().publish(
-        (symbol_short!("portfolio"), Symbol::new(env, "alloc_upd")),
-        (portfolio_id, old_allocations, new_allocations),
-    );
-}
-
-/// Emits a `("portfolio", "rebalance_committed")` event with the committed
-/// post-trade balances and trades for a successful rebalance.
-///
-/// Payload: `(portfolio_id: u64, timestamp: u64, trades: Map<Address, i128>,
-/// resulting_balances: Map<Address, i128>, total_fee_paid: i128)`.
-///
-/// Emitted strictly once after all token legs, portfolio state, history, and
-/// NAV snapshot have been committed. Failed invocations emit no committed
-/// event.
+/// Emits the canonical detailed event once a rebalance's state has been committed.
+/// `trades` contains the signed committed delta for each asset, keyed by asset address.
 pub fn emit_rebalance_committed(
     env: &Env,
     portfolio_id: u64,
@@ -464,4 +433,35 @@ pub fn emit_dca_executed(env: &Env, portfolio_id: u64, amount: i128, purchases: 
 
 pub fn validate_slippage_policy_version(version: u32) -> bool {
     version == CURRENT_SLIPPAGE_POLICY_VERSION
+}
+
+#[cfg(test)]
+mod rebalance_event_tests {
+    use super::*;
+    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
+
+    #[test]
+    fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let mut trades = Map::new(&env);
+        trades.set(asset.clone(), -25i128);
+        let mut resulting_balances = Map::new(&env);
+        resulting_balances.set(asset.clone(), 75i128);
+
+        emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        let expected_topics = soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "portfolio").into_val(&env),
+            Symbol::new(&env, "rebalance_committed").into_val(&env),
+        ];
+        let expected_data = (17u64, 1234u64, trades, resulting_balances, 2i128).into_val(&env);
+
+        assert_eq!(topics, expected_topics);
+        assert_eq!(data, expected_data);
+    }
 }

@@ -20,6 +20,7 @@ import {
 } from './app/walletBoot'
 import BootDiagnosticsPanel from './components/BootDiagnosticsPanel'
 import { api, ENDPOINTS } from './config/api'
+import { fetchCurrentConsent } from './utils/consentStatus'
 import type { LegalDocType } from './components/Legal'
 import RealtimeStatusBanner from './components/RealtimeStatusBanner'
 import BackendCapabilitiesBanner from './components/BackendCapabilitiesBanner'
@@ -207,16 +208,9 @@ function App() {
         }
     }, [])
 
-    const checkConsent = async (userId: string): Promise<boolean> => {
-        try {
-            const res = await api.get<{ accepted: boolean }>(
-                `${ENDPOINTS.CONSENT_STATUS}?userId=${encodeURIComponent(userId)}`
-            )
-            return !!res?.accepted
-        } catch {
-            return false
-        }
-    }
+    // Version- and decision-aware: an acceptance of an older policy version, or
+    // a withdrawal still being saved, does not count as consent.
+    const checkConsent = (userId: string): Promise<boolean> => fetchCurrentConsent(userId)
 
     const applyAuthenticatedWallet = async (pk: string, navigateToDashboard: boolean) => {
         setIsConnecting(true)

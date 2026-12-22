@@ -218,6 +218,27 @@ export function resolveNetworkSwitchOutcome(
     return detectedNetwork === targetNetwork ? 'applied' : 'rejected'
 }
 
+/**
+ * Wallet network most recently reported by the periodic network check
+ * (useNetworkDetection), independent of any switch attempt. Without it a wallet
+ * that is simply on the wrong network, and never asked to switch, would leave
+ * execution enabled for a quote bound to another network. Kept in memory: each
+ * tab runs its own check.
+ */
+let observedWalletNetwork: StellarNetwork | null = null
+
+export function getObservedWalletNetwork(): StellarNetwork | null {
+    return observedWalletNetwork
+}
+
+/** Publish the wallet network seen by the network check (null when unknown or disconnected). */
+export function setObservedWalletNetwork(network: StellarNetwork | null): void {
+    const next = network === 'unknown' ? null : network
+    if (next === observedWalletNetwork) return
+    observedWalletNetwork = next
+    notifyChanged()
+}
+
 export type ExecutionBlockReason =
     | 'wallet-network-mismatch'
     | 'network-switch-pending'
@@ -244,9 +265,22 @@ export interface NetworkExecutionGuard {
 export function getNetworkExecutionGuard(
     quoteNetwork: StellarNetwork,
     record: NetworkSwitchRecord | null = loadNetworkSwitchRecord(),
+    observed: StellarNetwork | null = observedWalletNetwork,
 ): NetworkExecutionGuard {
-    const base = { quoteNetwork, walletNetwork: record?.observedNetwork ?? null }
+    const base = { quoteNetwork, walletNetwork: record?.observedNetwork ?? observed }
     if (!record || record.targetNetwork !== quoteNetwork || record.outcome === 'applied') {
+        // No switch attempt decides the outcome: fall back to what the network
+        // check sees. A wallet known to be on another network blocks execution.
+        if (observed && quoteNetwork !== 'unknown' && observed !== quoteNetwork) {
+            return {
+                quoteNetwork,
+                walletNetwork: observed,
+                allowed: false,
+                reason: 'wallet-network-mismatch',
+                uncertain: false,
+                message: mismatchMessage(quoteNetwork, observed),
+            }
+        }
         return { ...base, allowed: true, reason: null, uncertain: false, message: null }
     }
     if (record.outcome === 'pending') {
@@ -267,15 +301,35 @@ export function getNetworkExecutionGuard(
             message: 'The wallet network could not be confirmed after a switch request. Execution is disabled until your wallet is confirmed on the quoted network.',
         }
     }
-    const walletLabel = record.observedNetwork ? networkLabel(record.observedNetwork) : 'another network'
-    const quoteLabel = networkLabel(quoteNetwork)
     return {
         ...base,
         allowed: false,
         reason: 'wallet-network-mismatch',
         uncertain: false,
-        message: `This plan was quoted on ${quoteLabel}, but your wallet is on ${walletLabel}. Execution is disabled until the wallet is switched to ${quoteLabel}.`,
+        message: mismatchMessage(quoteNetwork, record.observedNetwork),
     }
+}
+
+function mismatchMessage(quoteNetwork: StellarNetwork, walletNetwork: StellarNetwork | null): string {
+    const walletLabel = walletNetwork ? networkLabel(walletNetwork) : 'another network'
+    const quoteLabel = networkLabel(quoteNetwork)
+    return `This plan was quoted on ${quoteLabel}, but your wallet is on ${walletLabel}. Execution is disabled until the wallet is switched to ${quoteLabel}.`
+}
+
+/** Thrown by the execute mutation when the network guard blocks execution. */
+export class NetworkExecutionBlockedError extends Error {
+    readonly reason: ExecutionBlockReason | null
+    constructor(guard: NetworkExecutionGuard) {
+        super(guard.message ?? 'Execution is disabled until the wallet network is confirmed.')
+        this.name = 'NetworkExecutionBlockedError'
+        this.reason = guard.reason
+    }
+}
+
+/** Throws when execution of a plan quoted on `quoteNetwork` is blocked. */
+export function assertNetworkExecutionAllowed(quoteNetwork: StellarNetwork): void {
+    const guard = getNetworkExecutionGuard(quoteNetwork)
+    if (!guard.allowed) throw new NetworkExecutionBlockedError(guard)
 }
 
 /** Promise that rejects after `ms`, used to bound wallet switch requests. */

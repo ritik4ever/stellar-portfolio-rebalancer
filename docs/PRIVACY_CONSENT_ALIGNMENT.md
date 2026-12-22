@@ -361,6 +361,21 @@ address or other user data, so users can quote it to support. Operators can matc
 its prefix and suffix against the `Idempotency-Key` recorded by the idempotency store,
 which tells a request that is still pending apart from one that committed.
 
+### Consent gate consumers
+
+Outside the modal, two places decide whether a connected wallet still has consent: the wallet-reconnect boot in `App.tsx` and the wallet selection in `Landing.tsx`. Both call `fetchCurrentConsent()` in `frontend/src/utils/consentStatus.ts`, so they apply the same rule as the modal instead of trusting the bare `accepted` flag from `GET /consent/status`:
+
+| Server record / local decision | Gate shown? |
+| --- | --- |
+| `accepted: false`, or the status request fails | Yes |
+| Latest local decision is a withdrawal that is pending or committed | Yes, even if a stale read still says `accepted: true` |
+| `documentVersion` is the SHA-256 of `legal-bundle:<newest known version>` | No |
+| `documentVersion` is for any other version (for example, a newer version was published by another tab) | Yes, the user re-accepts the current version |
+| `documentVersion` is `null` or the SHA-256 of empty text (saved before versioning) | No if `termsAcceptedAt` is on or after `LEGAL_EFFECTIVE_DATE`, otherwise yes |
+| Response has no `documentVersion` field (an API that predates versioning) | Follows `accepted` unchanged |
+
+"Newest known version" is `getLatestKnownLegalVersion()`: the running bundle's version, or a newer one published by another tab.
+
 ## Privacy Policy Audit Checklist
 
 Use this checklist to ensure privacy policy matches implementation:

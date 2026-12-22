@@ -3,6 +3,7 @@ import { renderHook, act } from '@testing-library/react'
 import { useNetworkDetection } from './useNetworkDetection'
 import { walletManager } from '../utils/walletManager'
 import * as networkDetectionUtils from '../utils/networkDetection'
+import { getNetworkExecutionGuard, getObservedWalletNetwork, setObservedWalletNetwork } from '../utils/networkSwitchRecovery'
 
 vi.mock('../utils/walletManager', () => ({
   walletManager: {
@@ -94,5 +95,26 @@ describe('useNetworkDetection', () => {
 
     // Should remain null because we ignored 'mainnet'
     expect(result.current.pendingWalletNetwork).toBeNull()
+  })
+
+  it('publishes the detected wallet network to the shared execution guard', async () => {
+    vi.spyOn(networkDetectionUtils, 'getConfiguredNetwork').mockReturnValue('mainnet')
+    renderHook(() => useNetworkDetection())
+
+    await act(async () => {
+      vi.advanceTimersByTime(10)
+      await Promise.resolve()
+    })
+    // Wallet on testnet, quotes on mainnet: blocked with no switch attempt at all.
+    expect(getObservedWalletNetwork()).toBe('testnet')
+    expect(getNetworkExecutionGuard('mainnet', null)).toMatchObject({ allowed: false, reason: 'wallet-network-mismatch' })
+
+    vi.spyOn(networkDetectionUtils, 'detectWalletNetwork').mockResolvedValue('mainnet')
+    await act(async () => {
+      vi.advanceTimersByTime(3000)
+      await Promise.resolve()
+    })
+    expect(getNetworkExecutionGuard('mainnet', null).allowed).toBe(true)
+    setObservedWalletNetwork(null)
   })
 })

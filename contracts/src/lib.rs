@@ -36,6 +36,15 @@ pub use strategies::*;
 pub struct PortfolioRebalancer;
 
 fn guard_ledger_timestamp(env: &Env) -> u64 {
+    let current = current_ledger_timestamp(env);
+
+    env.storage()
+        .instance()
+        .set(&DataKey::LastTimestamp, &current);
+    current
+}
+
+fn current_ledger_timestamp(env: &Env) -> u64 {
     let current = env.ledger().timestamp();
     let last: Option<u64> = env.storage().instance().get(&DataKey::LastTimestamp);
 
@@ -48,9 +57,6 @@ fn guard_ledger_timestamp(env: &Env) -> u64 {
         }
     }
 
-    env.storage()
-        .instance()
-        .set(&DataKey::LastTimestamp, &current);
     current
 }
 
@@ -1275,6 +1281,24 @@ impl PortfolioRebalancer {
         })
     }
 
+    fn load_portfolio_for_rebalance(env: &Env, portfolio_id: u64) -> Result<Portfolio, Error> {
+        if let Some(portfolio) = env
+            .storage()
+            .persistent()
+            .get(&DataKey::PortfolioV2(portfolio_id))
+        {
+            return Ok(portfolio);
+        }
+        if let Some(legacy) = env
+            .storage()
+            .persistent()
+            .get::<DataKey, LegacyPortfolio>(&DataKey::Portfolio(portfolio_id))
+        {
+            return Ok(legacy.into());
+        }
+        Err(Error::PortfolioNotFound)
+    }
+
     fn load_portfolio(env: &Env, portfolio_id: u64) -> Result<Portfolio, Error> {
         // Try V2 (strategy-aware) first.
         let v2_key = DataKey::PortfolioV2(portfolio_id);
@@ -1318,7 +1342,7 @@ impl PortfolioRebalancer {
             return Err(Error::EmergencyStop);
         }
 
-        let mut portfolio = Self::load_portfolio(env, portfolio_id)?;
+        let mut portfolio = Self::load_portfolio_for_rebalance(env, portfolio_id)?;
 
         if !portfolio::validate_allocations(&portfolio.target_allocations) {
             return Err(Error::InvalidAllocationSum);
@@ -1338,7 +1362,7 @@ impl PortfolioRebalancer {
             .unwrap_or(portfolio.user.clone());
         steward.require_auth();
 
-        let current_time = guard_ledger_timestamp(env);
+        let current_time = current_ledger_timestamp(env);
         if !bypass_cooldown
             && current_time
                 < portfolio
@@ -1509,27 +1533,30 @@ impl PortfolioRebalancer {
 
         let contract_address = env.current_contract_address();
         let mut total_fee_paid: i128 = 0;
+        let mut absolute_amounts = Map::new(env);
+        let mut fee_amounts = Map::new(env);
+        let mut resulting_balances = portfolio.current_balances.clone();
         for (asset, amount) in trades.iter() {
-            let abs_amount = amount.abs();
-            let fee_amount = if effective_fee_bps > 0 {
-                (abs_amount * effective_fee_bps as i128) / 10000
-            } else {
-                0
-            };
-            total_fee_paid += fee_amount;
-            let effective_amount = amount - fee_amount;
+            let current = resulting_balances.get(asset.clone()).unwrap_or(0);
+            let (abs_amount, fee_amount, resulting_balance) =
+                prepare_rebalance_amount(amount, effective_fee_bps, current)?;
+            total_fee_paid = total_fee_paid
+                .checked_add(fee_amount)
+                .ok_or(Error::ArithmeticOverflow)?;
+            resulting_balances.set(asset.clone(), resulting_balance);
+            absolute_amounts.set(asset.clone(), abs_amount);
+            fee_amounts.set(asset.clone(), fee_amount);
+        }
 
+        for (asset, amount) in trades.iter() {
+            let abs_amount = absolute_amounts.get(asset.clone()).unwrap();
+            let fee_amount = fee_amounts.get(asset.clone()).unwrap();
             let token_client = TokenClient::new(env, &asset);
             if amount > 0 {
                 token_client.transfer(&steward, &contract_address, &abs_amount);
             } else if amount < 0 {
                 token_client.transfer(&contract_address, &steward, &abs_amount);
             }
-
-            let current = portfolio.current_balances.get(asset.clone()).unwrap_or(0);
-            portfolio
-                .current_balances
-                .set(asset.clone(), current + effective_amount);
 
             if fee_amount > 0 {
                 let token_client = token::Client::new(env, &asset);
@@ -1544,11 +1571,15 @@ impl PortfolioRebalancer {
                 );
             }
         }
+        portfolio.current_balances = resulting_balances;
         portfolio.total_value = total_value;
         portfolio.last_rebalance = current_time;
         env.storage()
             .persistent()
             .set(&DataKey::PortfolioV2(portfolio_id), &portfolio);
+        env.storage()
+            .persistent()
+            .remove(&DataKey::Portfolio(portfolio_id));
         env.storage().persistent().extend_ttl(
             &DataKey::PortfolioV2(portfolio_id),
             PORTFOLIO_TTL_RENEWAL_THRESHOLD_LEDGERS,
@@ -1578,6 +1609,9 @@ impl PortfolioRebalancer {
             timestamp: current_time,
         };
         nav::save_nav_snapshot(env, portfolio_id, &snapshot)?;
+        env.storage()
+            .instance()
+            .set(&DataKey::LastTimestamp, &current_time);
 
         // Publish oracle decoding and stop-loss decision events only after the
         // full outcome is committed, once per asset, so consumers can
