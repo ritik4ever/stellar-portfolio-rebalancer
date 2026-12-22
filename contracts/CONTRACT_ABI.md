@@ -399,6 +399,20 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 - **Purpose:** Returns the current contract-level pause reason.
 - **Returns:** `PauseReason` (defaults to `PauseReason::None` if active).
 
+### `snapshot_nav(env: Env, portfolio_id: u64) -> Result<NavSnapshot, Error>`
+
+- **Purpose:** Computes and persists a NAV snapshot for the portfolio, appending it to `DataKey::NavHistory(portfolio_id)`.
+- **Returns:** `NavSnapshot { usd_nav: i128, sequence: u32, timestamp: u64 }`, where `usd_nav` is an integer count of USD stroops (`USD_AMOUNT_DECIMALS = 7`) and `sequence` / `timestamp` come from `env.ledger()`.
+- **Precision:** Per asset, `trunc_zero(balance * price / 10^(asset decimals + 7))` with a 14-decimal oracle price; per-asset integer values are summed with checked `i128` addition. Zero-balance assets contribute `0` and need no quote.
+- **Errors:** `PortfolioNotFound`, `StaleData` (no Reflector configured), `MissingPrice` (non-zero balance without a valid quote), `InvalidPrice`, `InvalidAssetDecimals`, `ArithmeticOverflow`. Errors leave NAV history, balances, and events unchanged.
+- **Events:** Emits `("portfolio", "nav_snapshot", (portfolio_id, usd_nav, sequence, timestamp))` once on success.
+
+### `get_nav_history(env: Env, portfolio_id: u64, limit: u32) -> Result<Vec<NavSnapshot>, Error>`
+
+- **Purpose:** Returns up to `limit` of the most recent stored `NavSnapshot` entries for an existing portfolio.
+- **Cap:** At most `MAX_NAV_SNAPSHOTS` (100) entries are retained; older entries are evicted on append.
+- **Errors:** `PortfolioNotFound` when neither the V2 nor legacy portfolio key exists.
+
 ## Error Codes (`contracts/src/types.rs`)
 
 `Error` is declared with `#[repr(u32)]`, so values are stable numeric codes:
@@ -424,7 +438,7 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 | `17` | `InvalidWithdrawAmount` | The withdrawal or deposit amount is zero, negative, or invalid. | Provide a positive amount. |
 | `18` | `PortfolioPaused` | The portfolio is in a paused state (user-paused, admin emergency, or circuit breaker). | Check the portfolio's `pause_reason` field to determine the cause. Admin can toggle emergency stop; user may need to unpause. |
 | `19` | `InsufficientBalance` | The portfolio's current balance is insufficient for the requested operation. | Deposit additional funds into the portfolio before retrying the operation. Verify `current_balances` via `get_portfolio`. |
-| `20` | `MissingPrice` | A required asset price could not be retrieved from the Reflector oracle. | Ensure the Reflector oracle contract is deployed and reachable. Verify the asset key matches the reflector's supported asset list. |
+| `20` | `MissingPrice` | A required asset price could not be retrieved from the Reflector oracle, including for a non-zero holding during `snapshot_nav`. | Ensure the Reflector oracle contract is deployed and reachable. Verify the asset key matches the reflector's supported asset list, then retry. |
 | `21` | `PortfolioNotFound` | The requested portfolio ID does not exist in persistent contract storage. | Verify the portfolio ID is correct. |
 | `22` | `PortfolioStorageFootprintTooLarge` | The serialized portfolio struct exceeds `MAX_PORTFOLIO_STORAGE_BYTES` (3072 bytes). | Reduce the number of assets in the portfolio. Each asset adds to the storage footprint of the `target_allocations`, `current_balances`, and `asset_decimals` maps. |
 | `23` | `PreviewUnavailable` | The simulation path cannot generate a rebalance preview due to missing data. | Ensure the Reflector oracle is returning price data for all portfolio assets. Retry the simulation when oracle data is available. |

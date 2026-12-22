@@ -82,6 +82,19 @@ fn all_events(env: &Env) -> std::vec::Vec<(Address, Vec<Val>, Val)> {
         .collect()
 }
 
+fn nav_snapshot_events(env: &Env) -> std::vec::Vec<(u64, i128, u32, u64)> {
+    all_events(env)
+        .iter()
+        .filter(|(_, topics, _)| {
+            topics
+                .get(1)
+                .and_then(|topic| Symbol::try_from_val(env, &topic).ok())
+                == Some(Symbol::new(env, "nav_snapshot"))
+        })
+        .map(|(_, _, data)| TryFromVal::try_from_val(env, data).unwrap())
+        .collect()
+}
+
 
 fn create_portfolio_with_defaults(
     env: &Env,
@@ -202,6 +215,71 @@ mod reflector_with_missing_price {
 
         pub fn twap(_env: Env, _asset: Asset, _records: u32) -> Option<i128> {
             Some(100_00000000000000i128)
+        }
+    }
+}
+
+mod reflector_with_nav_prices {
+    use crate::reflector::{Asset, PriceData};
+    use crate::types::REFLECTOR_PRICE_DECIMALS;
+    use soroban_sdk::{contract, contractimpl, contracttype, Address, Env, Symbol, Vec};
+
+    #[contract]
+    pub struct ReflectorWithNavPrices;
+
+    #[contracttype]
+    pub enum DataKey {
+        Price(Address),
+        Missing(Address),
+    }
+
+    #[contractimpl]
+    impl ReflectorWithNavPrices {
+        pub fn base(env: Env) -> Asset {
+            Asset::Other(Symbol::new(&env, "USD"))
+        }
+
+        pub fn assets(env: Env) -> Vec<Asset> {
+            Vec::new(&env)
+        }
+
+        pub fn decimals(_env: Env) -> u32 {
+            REFLECTOR_PRICE_DECIMALS
+        }
+
+        pub fn set_price(env: Env, asset: Address, price: i128) {
+            env.storage().instance().set(&DataKey::Price(asset), &price);
+        }
+
+        pub fn set_missing(env: Env, asset: Address) {
+            env.storage().instance().set(&DataKey::Missing(asset), &true);
+        }
+
+        pub fn clear_missing(env: Env, asset: Address) {
+            env.storage().instance().remove(&DataKey::Missing(asset));
+        }
+
+        pub fn lastprice(env: Env, asset: Asset) -> Option<PriceData> {
+            match asset {
+                Asset::Stellar(address) => {
+                    if env.storage().instance().has(&DataKey::Missing(address.clone())) {
+                        return None;
+                    }
+                    let price = env
+                        .storage()
+                        .instance()
+                        .get::<DataKey, i128>(&DataKey::Price(address))?;
+                    Some(PriceData {
+                        price,
+                        timestamp: env.ledger().timestamp(),
+                    })
+                }
+                _ => None,
+            }
+        }
+
+        pub fn twap(env: Env, asset: Asset, _records: u32) -> Option<i128> {
+            Self::lastprice(env, asset).map(|price_data| price_data.price)
         }
     }
 }
@@ -4465,6 +4543,232 @@ fn test_auto_nav_snapshot_on_rebalance() {
     assert_eq!(snapshot.sequence, 10);
     assert_eq!(snapshot.timestamp, REBALANCE_COOLDOWN_SECONDS + 1);
     assert_eq!(snapshot.usd_nav, 100_000000000);
+}
+
+#[test]
+fn test_nav_snapshot_integer_precision_with_zero_balance_and_seven_decimal_asset() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let sequence = 42u32;
+    let timestamp = 1_700_000_000u64;
+    env.ledger().with_mut(|li| {
+        li.sequence_number = sequence;
+        li.timestamp = timestamp;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_nav_prices::ReflectorWithNavPrices,
+    );
+    let reflector =
+        reflector_with_nav_prices::ReflectorWithNavPricesClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let price = 100i128 * 10i128.pow(REFLECTOR_PRICE_DECIMALS);
+    let deposited_units = 3i128 * 10i128.pow(DEFAULT_ASSET_DECIMALS);
+    let asset_a = create_token_and_mint(&env, &admin, &user, deposited_units);
+    let asset_b = create_token_and_mint(&env, &admin, &user, 0);
+    reflector.set_price(&asset_a, &price);
+    reflector.set_price(&asset_b, &price);
+    reflector.set_missing(&asset_b);
+
+    let mut allocations = Map::new(&env);
+    allocations.set(asset_a.clone(), 5_000);
+    allocations.set(asset_b.clone(), 5_000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset_a, &deposited_units, &String::from_str(&env, "init"));
+
+    let snapshot = client.snapshot_nav(&pid);
+    let expected_usd_nav = 300i128 * 10i128.pow(USD_AMOUNT_DECIMALS);
+    assert_eq!(snapshot.usd_nav, expected_usd_nav);
+    assert_eq!(snapshot.sequence, sequence);
+    assert_eq!(snapshot.timestamp, timestamp);
+    let events = nav_snapshot_events(&env);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0], (pid, expected_usd_nav, sequence, timestamp));
+
+    let history = client.get_nav_history(&pid, &10);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap(), snapshot);
+}
+
+#[test]
+fn test_nav_snapshot_missing_price_is_explicit_and_preserves_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_nav_prices::ReflectorWithNavPrices,
+    );
+    let reflector =
+        reflector_with_nav_prices::ReflectorWithNavPricesClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let price = 100i128 * 10i128.pow(REFLECTOR_PRICE_DECIMALS);
+    let units = 10i128.pow(DEFAULT_ASSET_DECIMALS);
+    let asset_a = create_token_and_mint(&env, &admin, &user, units);
+    let asset_b = create_token_and_mint(&env, &admin, &user, units);
+    reflector.set_price(&asset_a, &price);
+    reflector.set_price(&asset_b, &price);
+
+    let mut allocations = Map::new(&env);
+    allocations.set(asset_a.clone(), 5_000);
+    allocations.set(asset_b.clone(), 5_000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset_a, &units, &String::from_str(&env, "a"));
+    client.deposit(&pid, &asset_b, &units, &String::from_str(&env, "b"));
+
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 10;
+        li.timestamp = 1_000;
+    });
+    let first = client.snapshot_nav(&pid);
+    assert_eq!(first.usd_nav, 200i128 * 10i128.pow(USD_AMOUNT_DECIMALS));
+    assert_eq!(first.sequence, 10);
+    assert_eq!(first.timestamp, 1_000);
+    assert_eq!(nav_snapshot_events(&env).len(), 1);
+
+    reflector.set_missing(&asset_b);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 11;
+        li.timestamp = 2_000;
+    });
+    assert_eq!(client.try_snapshot_nav(&pid), Err(Ok(Error::MissingPrice)));
+    assert!(nav_snapshot_events(&env).is_empty());
+
+    let history = client.get_nav_history(&pid, &10);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap(), first);
+    let portfolio = client.get_portfolio(&pid);
+    assert_eq!(portfolio.current_balances.get(asset_a.clone()), Some(units));
+    assert_eq!(portfolio.current_balances.get(asset_b.clone()), Some(units));
+    assert_eq!(TokenClient::new(&env, &asset_a).balance(&contract_id), units);
+    assert_eq!(TokenClient::new(&env, &asset_b).balance(&contract_id), units);
+
+    reflector.clear_missing(&asset_b);
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 12;
+        li.timestamp = 3_000;
+    });
+    let recovered = client.snapshot_nav(&pid);
+    assert_eq!(recovered.usd_nav, first.usd_nav);
+    assert_eq!(recovered.sequence, 12);
+    assert_eq!(recovered.timestamp, 3_000);
+    let recovered_events = nav_snapshot_events(&env);
+    assert_eq!(recovered_events.len(), 1);
+    assert_eq!(recovered_events[0], (pid, recovered.usd_nav, 12, 3_000));
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 2);
+}
+
+#[test]
+fn test_nav_snapshot_truncates_sub_stroop_valuation_to_integer_usd_units() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 7;
+        li.timestamp = 500;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_nav_prices::ReflectorWithNavPrices,
+    );
+    let reflector =
+        reflector_with_nav_prices::ReflectorWithNavPricesClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let price = 150_000_000_000_000i128;
+    let whole_token_units = 10i128.pow(DEFAULT_ASSET_DECIMALS);
+    let asset = create_token_and_mint(&env, &admin, &user, whole_token_units);
+    reflector.set_price(&asset, &price);
+
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset, &1, &String::from_str(&env, "smallest"));
+
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 1);
+
+    client.deposit(
+        &pid,
+        &asset,
+        &(whole_token_units - 1),
+        &String::from_str(&env, "whole"),
+    );
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 15i128 * 10i128.pow(USD_AMOUNT_DECIMALS - 1));
+    assert_eq!(snapshot.sequence, 7);
+    assert_eq!(snapshot.timestamp, 500);
+}
+
+#[test]
+fn test_calculate_nav_value_error_boundaries() {
+    let env = Env::default();
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_nav_prices::ReflectorWithNavPrices,
+    );
+    let reflector =
+        reflector_with_nav_prices::ReflectorWithNavPricesClient::new(&env, &reflector_id);
+    let asset = Address::generate(&env);
+    let mut balances = Map::new(&env);
+    balances.set(asset.clone(), 1i128);
+    let mut decimals = Map::new(&env);
+    decimals.set(asset.clone(), DEFAULT_ASSET_DECIMALS);
+
+    env.as_contract(&contract_id, || {
+        env.storage()
+            .instance()
+            .set(&DataKey::ReflectorAddress, &reflector_id);
+        let client = ReflectorClient::new(&env, &reflector_id);
+
+        reflector.set_price(&asset, &0);
+        assert_eq!(
+            crate::nav::calculate_nav_value(&env, &balances, &decimals, &client),
+            Err(Error::InvalidPrice)
+        );
+
+        reflector.set_price(&asset, &10i128.pow(REFLECTOR_PRICE_DECIMALS));
+        decimals.set(asset.clone(), MAX_ASSET_DECIMALS + 1);
+        assert_eq!(
+            crate::nav::calculate_nav_value(&env, &balances, &decimals, &client),
+            Err(Error::InvalidAssetDecimals)
+        );
+
+        decimals.set(asset.clone(), DEFAULT_ASSET_DECIMALS);
+        balances.set(asset.clone(), i128::MAX);
+        assert_eq!(
+            crate::nav::calculate_nav_value(&env, &balances, &decimals, &client),
+            Err(Error::ArithmeticOverflow)
+        );
+
+        reflector.set_missing(&asset);
+        balances.set(asset.clone(), 1i128);
+        assert_eq!(
+            crate::nav::calculate_nav_value(&env, &balances, &decimals, &client),
+            Err(Error::MissingPrice)
+        );
+
+        balances.set(asset.clone(), 0i128);
+        assert_eq!(
+            crate::nav::calculate_nav_value(&env, &balances, &decimals, &client),
+            Ok(0)
+        );
+    });
 }
 
 #[test]

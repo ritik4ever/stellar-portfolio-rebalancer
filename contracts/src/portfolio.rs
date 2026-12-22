@@ -367,6 +367,18 @@ pub fn emit_portfolio_rebalanced(env: &Env, portfolio_id: u64, timestamp: u64) {
     );
 }
 
+pub fn emit_allocation_updated(
+    env: &Env,
+    portfolio_id: u64,
+    old_allocations: Map<Address, u32>,
+    new_allocations: Map<Address, u32>,
+) {
+    env.events().publish(
+        (symbol_short!("portfolio"), Symbol::new(env, "alloc_upd")),
+        (portfolio_id, old_allocations, new_allocations),
+    );
+}
+
 /// Emits the canonical detailed event once a rebalance's state has been committed.
 /// `trades` contains the signed committed delta for each asset, keyed by asset address.
 pub fn emit_rebalance_committed(
@@ -419,7 +431,11 @@ pub fn validate_slippage_policy_version(version: u32) -> bool {
 #[cfg(test)]
 mod rebalance_event_tests {
     use super::*;
-    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
+    use soroban_sdk::{
+        testutils::{Address as _, Events},
+        xdr::ContractEventBody,
+        IntoVal, TryFromVal, Val,
+    };
 
     #[test]
     fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
@@ -430,19 +446,32 @@ mod rebalance_event_tests {
         let mut resulting_balances = Map::new(&env);
         resulting_balances.set(asset.clone(), 75i128);
 
-        emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+        let contract_id = env.register(crate::PortfolioRebalancer, ());
+        env.as_contract(&contract_id, || {
+            emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+        });
 
-        let events = env.events().all();
+        let all_events = env.events().all();
+        let events = all_events.events();
         assert_eq!(events.len(), 1);
-        let (_, topics, data) = events.get(0).unwrap();
+        let event = events.get(0).unwrap();
+        let body = match &event.body {
+            ContractEventBody::V0(v0) => v0,
+            _ => unreachable!(),
+        };
+        let mut topics: Vec<Val> = Vec::new(&env);
+        for scval in body.topics.iter() {
+            topics.push_back(Val::try_from_val(&env, scval).unwrap());
+        }
+        let actual_data: (u64, u64, Map<Address, i128>, Map<Address, i128>, i128) =
+            TryFromVal::try_from_val(&env, &Val::try_from_val(&env, &body.data).unwrap()).unwrap();
         let expected_topics = soroban_sdk::vec![
             &env,
             Symbol::new(&env, "portfolio").into_val(&env),
             Symbol::new(&env, "rebalance_committed").into_val(&env),
         ];
-        let expected_data = (17u64, 1234u64, trades, resulting_balances, 2i128).into_val(&env);
 
         assert_eq!(topics, expected_topics);
-        assert_eq!(data, expected_data);
+        assert_eq!(actual_data, (17u64, 1234u64, trades, resulting_balances, 2i128));
     }
 }

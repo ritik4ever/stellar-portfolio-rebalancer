@@ -31,6 +31,29 @@ A non-positive price returns `InvalidPrice`, unsupported decimals return
 truncates toward zero; no floating-point conversion is used. Seven-decimal
 assets retain the existing conversion scale.
 
+## On-chain NAV precision
+
+`snapshot_nav` and the NAV snapshot appended by a successful `execute_rebalance`
+record a `NavSnapshot { usd_nav, sequence, timestamp }`:
+
+- `usd_nav` is a non-negative `i128` in USD stroops (`USD_AMOUNT_DECIMALS = 7`;
+  `10_000_000` = 1 USD), derived entirely from integer token base units and a
+  14-decimal Reflector price. Per asset, valuation is
+  `trunc_zero(balance * price / 10^(asset decimals + 7))`; per-asset integer
+  values are summed with checked `i128` addition. For a seven-decimal asset,
+  the smallest representable NAV increment is one USD stroop (`10^-7` USD), and
+  sub-stroop remainders are truncated rather than rounded.
+- `sequence: u32` and `timestamp: u64` are read from `env.ledger()` when the
+  snapshot is taken. `get_nav_history` returns at most `limit` of the most
+  recent entries; `MAX_NAV_SNAPSHOTS = 100` entries are retained.
+- A zero-balance asset contributes `0` and does not require an oracle quote.
+  A non-zero balance with no valid quote returns `Error::MissingPrice` (20)
+  before any history write or `nav_snapshot` event, so NAV is never silently
+  understated. A non-positive price returns `InvalidPrice` (33), decimals above
+  `MAX_ASSET_DECIMALS` (18) return `InvalidAssetDecimals` (15), and `i128`
+  overflow returns `ArithmeticOverflow`. Rebalance-time valuation
+  (`calculate_portfolio_value`) is unchanged.
+
 ## Toolchain
 
 The contract pins `soroban-sdk = "27.0.2"`. Use the pinned nightly toolchain
