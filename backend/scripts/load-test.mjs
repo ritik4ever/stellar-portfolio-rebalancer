@@ -64,8 +64,9 @@ function makeRequest() {
       req.on('error', (error) => {
         totalRequests++;
         failedRequests++;
-        console.error(`Request error: ${error.message}`);
-        resolve({ success: false, error: error.message });
+        const errorDetail = error.code || error.message || 'unknown error';
+        console.error(`Request error: ${errorDetail}`);
+        resolve({ success: false, error: errorDetail });
       });
 
       req.on('timeout', () => {
@@ -100,7 +101,7 @@ async function waitForBackendReady(maxRetries = 30) {
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  console.warn('⚠ Backend may not be ready, proceeding anyway');
+  throw new Error(`Backend did not become ready at ${BASE_URL}/api/health within ${maxRetries} seconds`);
 }
 
 // Load test worker

@@ -26,6 +26,16 @@ jobs:
   performance-test:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - name: Checkout code
@@ -58,6 +68,11 @@ jobs:
         run: |
           # Set minimal environment for backend startup
           export NODE_ENV=test
+          export STELLAR_NETWORK=testnet
+          export STELLAR_HORIZON_URL="https://horizon-testnet.stellar.org"
+          export STELLAR_CONTRACT_ADDRESS="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          export DEMO_MODE=true
+          export ALLOW_DEMO_BALANCE_FALLBACK=true
           export DATABASE_URL="sqlite::memory:"
           export REDIS_URL="redis://localhost:6379"
           export JWT_SECRET="test-secret-key-for-performance-testing"
