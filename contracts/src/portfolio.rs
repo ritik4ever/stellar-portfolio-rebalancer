@@ -1,6 +1,12 @@
 use crate::types::*;
 use soroban_sdk::{symbol_short, xdr::ToXdr, Address, Env, Map, Symbol, Vec};
 
+/// Validates that target allocations strictly satisfy the target-weight invariant:
+/// 1. The allocations map is non-empty.
+/// 2. Each individual asset allocation satisfies the bounds:
+///    `MIN_TARGET_WEIGHT_BPS` (1 bps / 0.01%) <= weight <= `MAX_TARGET_WEIGHT_BPS` (10,000 bps / 100.00%).
+///    Allocations of 0 bps are rejected with `Error::InvalidAllocation`.
+/// 3. The sum of all asset weights strictly equals `TARGET_WEIGHT_SUM_BPS` (10,000 bps / 100.00%).
 pub fn validate_allocations(allocations: &Map<Address, u32>) -> bool {
     if allocations.is_empty() {
         return false;
@@ -8,7 +14,7 @@ pub fn validate_allocations(allocations: &Map<Address, u32>) -> bool {
 
     let mut total = 0u32;
     for (_, percentage) in allocations.iter() {
-        if percentage == 0 {
+        if percentage < MIN_TARGET_WEIGHT_BPS || percentage > MAX_TARGET_WEIGHT_BPS {
             return false;
         }
         total = match total.checked_add(percentage) {
@@ -16,18 +22,66 @@ pub fn validate_allocations(allocations: &Map<Address, u32>) -> bool {
             None => return false,
         };
     }
-    total == ALLOCATION_DENOMINATOR
+    total == TARGET_WEIGHT_SUM_BPS
 }
 
+/// Legacy seven-decimal helper retained for the fuzz harness.
+/// Contract valuation paths should use `checked_balance_to_value`.
 pub fn balance_to_value(balance: i128, price: i128) -> i128 {
     (balance * price) / 10i128.pow(REFLECTOR_PRICE_DECIMALS)
 }
 
+/// Legacy seven-decimal helper retained for the fuzz harness.
+/// Contract rebalance paths should use `checked_value_to_balance`.
 pub fn value_to_balance(value: i128, price: i128, _asset_decimals: u32) -> i128 {
     if price == 0 {
         return 0;
     }
     (value * 10i128.pow(REFLECTOR_PRICE_DECIMALS)) / price
+}
+
+pub fn checked_balance_to_value(
+    balance: i128,
+    price: i128,
+    asset_decimals: u32,
+) -> Result<i128, Error> {
+    if price <= 0 {
+        return Err(Error::InvalidPrice);
+    }
+
+    let scale = conversion_scale(asset_decimals)?;
+    balance
+        .checked_mul(price)
+        .ok_or(Error::ArithmeticOverflow)?
+        .checked_div(scale)
+        .ok_or(Error::ArithmeticOverflow)
+}
+
+pub fn checked_value_to_balance(
+    value: i128,
+    price: i128,
+    asset_decimals: u32,
+) -> Result<i128, Error> {
+    if price <= 0 {
+        return Err(Error::InvalidPrice);
+    }
+
+    let scale = conversion_scale(asset_decimals)?;
+    value
+        .checked_mul(scale)
+        .ok_or(Error::ArithmeticOverflow)?
+        .checked_div(price)
+        .ok_or(Error::ArithmeticOverflow)
+}
+
+fn conversion_scale(asset_decimals: u32) -> Result<i128, Error> {
+    if asset_decimals > MAX_ASSET_DECIMALS {
+        return Err(Error::InvalidAssetDecimals);
+    }
+
+    10i128
+        .checked_pow(USD_AMOUNT_DECIMALS + asset_decimals)
+        .ok_or(Error::ArithmeticOverflow)
 }
 
 pub fn calculate_portfolio_value(
@@ -40,13 +94,16 @@ pub fn calculate_portfolio_value(
     let _current_time = env.ledger().timestamp();
 
     for (asset, balance) in balances.iter() {
-        let _decimals = asset_decimals
+        let decimals = asset_decimals
             .get(asset.clone())
             .unwrap_or(DEFAULT_ASSET_DECIMALS);
         if let Some(price_data) =
             crate::oracle::get_validated_price(env, &asset, reflector_client)
         {
-            total_value += balance_to_value(balance, price_data.price);
+            let value = checked_balance_to_value(balance, price_data.price, decimals)?;
+            total_value = total_value
+                .checked_add(value)
+                .ok_or(Error::ArithmeticOverflow)?;
         }
     }
 
@@ -109,7 +166,7 @@ pub fn build_rebalance_preview(
                 total_value: 0,
             });
         }
-        Err(_) => return Err(Error::PreviewUnavailable),
+        Err(error) => return Err(error),
     };
 
     let mut current_prices = Map::new(env);
@@ -117,7 +174,7 @@ pub fn build_rebalance_preview(
         if let Some(price_data) =
             crate::oracle::get_validated_price(env, &asset, reflector_client)
         {
-            if price_data.is_stale(current_time, 3600) {
+            if price_data.is_stale(current_time, crate::reflector::REFLECTOR_PRICE_MAX_AGE_SECONDS) {
                 skipped_assets.push_back(asset.clone());
                 skip_reasons.set(asset.clone(), AssetSkipReason::StalePrice);
                 continue;
@@ -136,9 +193,16 @@ pub fn build_rebalance_preview(
 
         let price = current_prices.get(asset.clone()).unwrap();
         let current_balance = portfolio.current_balances.get(asset.clone()).unwrap_or(0);
-        let current_asset_value = balance_to_value(current_balance, price);
+        let current_asset_value = checked_balance_to_value(
+            current_balance,
+            price,
+            asset_decimals_for(portfolio, asset.clone()),
+        )?;
         let current_percent_u32 =
-            ((current_asset_value * ALLOCATION_DENOMINATOR as i128) / total_value) as u32;
+            (current_asset_value
+                .checked_mul(ALLOCATION_DENOMINATOR as i128)
+                .ok_or(Error::ArithmeticOverflow)?
+                / total_value) as u32;
         let drift = if current_percent_u32 >= target_percent {
             current_percent_u32 - target_percent
         } else {
@@ -160,10 +224,15 @@ pub fn build_rebalance_preview(
             },
         );
 
-        let target_value = (total_value * target_percent as i128) / ALLOCATION_DENOMINATOR as i128;
+        let target_value = total_value
+            .checked_mul(target_percent as i128)
+            .ok_or(Error::ArithmeticOverflow)?
+            / ALLOCATION_DENOMINATOR as i128;
         let ad = asset_decimals_for(portfolio, asset.clone());
-        let target_balance = value_to_balance(target_value, price, ad);
-        let trade_amount = target_balance - current_balance;
+        let target_balance = checked_value_to_balance(target_value, price, ad)?;
+        let trade_amount = target_balance
+            .checked_sub(current_balance)
+            .ok_or(Error::ArithmeticOverflow)?;
 
         if trade_amount.abs() <= MIN_TRADE_AMOUNT_STROOPS {
             skipped_assets.push_back(asset.clone());
@@ -265,10 +334,15 @@ pub fn validate_portfolio_storage_footprint(
     Ok(estimate)
 }
 
-pub fn emit_portfolio_created(env: &Env, portfolio_id: u64, user: Address) {
+pub fn emit_portfolio_created(
+    env: &Env,
+    portfolio_id: u64,
+    user: Address,
+    rebalance_threshold: u32,
+) {
     env.events().publish(
         (symbol_short!("portfolio"), symbol_short!("created")),
-        (portfolio_id, user),
+        (portfolio_id, user, rebalance_threshold),
     );
 }
 
@@ -290,6 +364,31 @@ pub fn emit_portfolio_rebalanced(env: &Env, portfolio_id: u64, timestamp: u64) {
     env.events().publish(
         (symbol_short!("portfolio"), Symbol::new(env, "rebalanced")),
         (portfolio_id, timestamp),
+    );
+}
+
+/// Emits the canonical detailed event once a rebalance's state has been committed.
+/// `trades` contains the signed committed delta for each asset, keyed by asset address.
+pub fn emit_rebalance_committed(
+    env: &Env,
+    portfolio_id: u64,
+    timestamp: u64,
+    trades: &Map<Address, i128>,
+    resulting_balances: &Map<Address, i128>,
+    total_fee_paid: i128,
+) {
+    env.events().publish(
+        (
+            symbol_short!("portfolio"),
+            Symbol::new(env, "rebalance_committed"),
+        ),
+        (
+            portfolio_id,
+            timestamp,
+            trades.clone(),
+            resulting_balances.clone(),
+            total_fee_paid,
+        ),
     );
 }
 
@@ -315,4 +414,35 @@ pub fn emit_dca_executed(env: &Env, portfolio_id: u64, amount: i128, purchases: 
 
 pub fn validate_slippage_policy_version(version: u32) -> bool {
     version == CURRENT_SLIPPAGE_POLICY_VERSION
+}
+
+#[cfg(test)]
+mod rebalance_event_tests {
+    use super::*;
+    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
+
+    #[test]
+    fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let mut trades = Map::new(&env);
+        trades.set(asset.clone(), -25i128);
+        let mut resulting_balances = Map::new(&env);
+        resulting_balances.set(asset.clone(), 75i128);
+
+        emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+
+        let events = env.events().all();
+        assert_eq!(events.len(), 1);
+        let (_, topics, data) = events.get(0).unwrap();
+        let expected_topics = soroban_sdk::vec![
+            &env,
+            Symbol::new(&env, "portfolio").into_val(&env),
+            Symbol::new(&env, "rebalance_committed").into_val(&env),
+        ];
+        let expected_data = (17u64, 1234u64, trades, resulting_balances, 2i128).into_val(&env);
+
+        assert_eq!(topics, expected_topics);
+        assert_eq!(data, expected_data);
+    }
 }

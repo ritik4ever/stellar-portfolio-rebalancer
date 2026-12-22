@@ -6,6 +6,7 @@ import {
   fireEvent,
   cleanup,
   waitFor,
+  within,
 } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import PortfolioSetup from './PortfolioSetup'
@@ -780,4 +781,83 @@ describe('remainingAllocation', () => {
         ])
         expect(Math.abs(result)).toBeLessThan(0.01)
     })
+})
+
+// ── SPR-2026-034: Slippage control usable at narrow widths ──────────────────
+describe('PortfolioSetup – slippage control usable at narrow widths (SPR-2026-034)', () => {
+    beforeEach(() => {
+        cleanup()
+    })
+
+    it('renders slippage controls with min-w-0 and break-words to prevent clipping at narrow widths', () => {
+        renderSetup()
+        const slippageInput = screen.getByLabelText(/max slippage/i)
+        expect(slippageInput).toBeInTheDocument()
+        expect(slippageInput.className).toMatch(/min-w-0/)
+        expect(slippageInput.className).toMatch(/w-full/)
+
+        // The input parent container has min-w-0 to prevent horizontal overflow in narrow containers
+        expect(slippageInput.parentElement?.className).toMatch(/min-w-0/)
+
+        // Summary preview row carries flex-wrap and min-w-0
+        const maxSlippageSummary = screen.getByText('Max Slippage:')
+        expect(maxSlippageSummary).toBeInTheDocument()
+        const summaryRow = maxSlippageSummary.closest('div')
+        expect(summaryRow?.className).toMatch(/flex-wrap/)
+        expect(summaryRow?.className).toMatch(/min-w-0/)
+    })
+
+    it('remains operable and retains value when changed at simulated narrow viewport', () => {
+        renderSetup()
+        const slippageInput = screen.getByLabelText(/max slippage/i) as HTMLInputElement
+        fireEvent.change(slippageInput, { target: { value: '3.5' } })
+        expect(slippageInput.value).toBe('3.5')
+
+        // Summary reflects the confirmed value
+        const summaryContainer = screen.getByText('Max Slippage:').closest('div')
+        expect(summaryContainer).toHaveTextContent('3.5%')
+    })
+})
+
+describe('PortfolioSetup mobile action bar (SPR-2026-089)', () => {
+  it('stays in flow, wraps and keeps touch-sized buttons at narrow widths', () => {
+    const { container } = renderSetup('GABCD1234567890TESTKEY1234567890')
+
+    const bar = container.querySelector('.mobile-action-bar') as HTMLElement | null
+    expect(bar).not.toBeNull()
+    // Sticky keeps the bar in the layout, so it cannot cover the form at 200% text.
+    expect(bar?.className).toMatch(/\bsticky\b/)
+    expect(bar?.className).not.toMatch(/\bfixed\b/)
+    expect(container.querySelector('.h-20')).toBeNull()
+    expect(bar?.querySelectorAll('.flex-wrap').length).toBeGreaterThanOrEqual(2)
+
+    const buttons = Array.from(bar?.querySelectorAll('button') ?? [])
+    expect(buttons.length).toBe(2)
+    for (const button of buttons) {
+      expect(button.className).toMatch(/\bmin-h-11\b/)
+    }
+  })
+})
+
+describe('PortfolioSetup mobile action bar boundary (SPR-2026-086)', () => {
+  it('explains the exact 100% boundary next to the Create control at enlarged text sizes', () => {
+    const originalFontSize = document.documentElement.style.fontSize
+    document.documentElement.style.fontSize = '200%'
+
+    try {
+      const { container } = renderSetup('GABCD1234567890TESTKEY1234567890')
+      const bar = container.querySelector('.mobile-action-bar') as HTMLElement
+      const boundary = within(bar).getByText(/exactly 100%/i)
+      const create = within(bar).getByRole('button', { name: 'Create' })
+
+      expect(boundary).toHaveClass('break-words')
+      expect(create).toHaveAttribute('aria-describedby', 'mobile-allocation-boundary')
+      expect(create).toHaveAccessibleDescription(/exactly 100%/i)
+      expect(within(bar).getByRole('button', { name: 'Back to dashboard' })).toBeInTheDocument()
+      expect(bar).toHaveClass('sticky')
+      expect(bar.querySelectorAll('.flex-wrap').length).toBeGreaterThanOrEqual(2)
+    } finally {
+      document.documentElement.style.fontSize = originalFontSize
+    }
+  })
 })

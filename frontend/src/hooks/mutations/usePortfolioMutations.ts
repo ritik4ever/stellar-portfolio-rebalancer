@@ -3,6 +3,8 @@ import { api, ENDPOINTS } from "../../config/api";
 import { portfolioKeys } from "../queries/usePortfolioQuery";
 import { historyKeys } from "../queries/useHistoryQuery";
 import { analyticsKeys } from "../queries/useAnalyticsQuery";
+import { assertNetworkExecutionAllowed } from "../../utils/networkSwitchRecovery";
+import { getConfiguredNetwork, type StellarNetwork } from "../../utils/networkDetection";
 
 export {
     buildPortfolioCloneDraft,
@@ -126,8 +128,12 @@ export const useExecuteRebalanceMutation = (portfolioId: string | null) => {
   const queryClient = useQueryClient();
 
   return useMutation({
-    mutationFn: () =>
-      api.post<any>(ENDPOINTS.PORTFOLIO_REBALANCE(portfolioId!)),
+    // Same network guard as the review: refuse before any request while the
+    // wallet is not confirmed on the network the plan was quoted on.
+    mutationFn: (variables?: { quoteNetwork?: StellarNetwork }) => {
+      assertNetworkExecutionAllowed(variables?.quoteNetwork ?? getConfiguredNetwork());
+      return api.post<any>(ENDPOINTS.PORTFOLIO_REBALANCE(portfolioId!));
+    },
     onSuccess: () => {
       if (portfolioId) {
         queryClient.invalidateQueries({
