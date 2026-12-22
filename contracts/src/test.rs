@@ -634,7 +634,7 @@ fn test_batch_rebalance_conversion_overflow_preserves_state_and_balances() {
     allocations.set(asset_a.clone(), 5_000);
     allocations.set(asset_b.clone(), 5_000);
     let mut asset_decimals = Map::new(&env);
-    asset_decimals.set(asset_a.clone(), 0);
+    asset_decimals.set(asset_a.clone(), 1);
     asset_decimals.set(asset_b.clone(), MAX_ASSET_DECIMALS);
     let portfolio_id = client.create_portfolio(
         &user,
