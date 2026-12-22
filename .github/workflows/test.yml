@@ -168,6 +168,10 @@ jobs:
         working-directory: frontend
         run: npm ci
 
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
       - name: Run frontend unit tests
         working-directory: frontend
         env:

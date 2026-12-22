@@ -72,8 +72,8 @@ jobs:
           export LOG_LEVEL="warn"
           export ENABLE_STARTUP_SELF_TEST="false"
 
-          # Start backend with clinic.js doctor (it will monitor for 5+ minutes)
-          timeout 360 clinic doctor --collect-only -- node dist/index.js &
+          # Start backend directly; clinic.js doctor cannot reliably wrap the server here.
+          timeout 360 node dist/index.js &
           BACKEND_PID=$!
 
           # Wait for backend to start

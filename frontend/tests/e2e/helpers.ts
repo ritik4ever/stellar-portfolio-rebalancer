@@ -13,6 +13,22 @@ export async function connectMockWallet(page: Page) {
             body: JSON.stringify({ accepted: true }),
         })
     })
+    // The mock wallet cannot sign the backend auth challenge, so return test tokens.
+    await page.route('**/api/auth/login', async (route) => {
+        await route.fulfill({
+            status: 200,
+            contentType: 'application/json',
+            body: JSON.stringify({
+                success: true,
+                data: {
+                    accessToken: 'e2e-access-token',
+                    refreshToken: 'e2e-refresh-token',
+                    expiresIn: 3600,
+                    refreshExpiresIn: 86400,
+                },
+            }),
+        })
+    })
     const connect = page.getByRole('button', { name: /Connect Wallet/i }).first()
     await expect(connect).toBeVisible({ timeout: E2E_UI_TIMEOUT })
     await connect.click()
