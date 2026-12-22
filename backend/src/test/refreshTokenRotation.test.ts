@@ -8,6 +8,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import jwt from 'jsonwebtoken'
 
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
 vi.mock('../utils/logger.js', () => ({
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     logAudit: vi.fn(),
@@ -48,6 +50,10 @@ async function loadAuth() {
 
 async function loadDb() {
     return import('../db/refreshTokenDb.js')
+}
+
+async function loadRefreshService() {
+    return import('../services/refreshTokenService.js')
 }
 
 describe('refresh token rotation (#1406)', () => {
@@ -260,6 +266,144 @@ describe('refresh token rotation (#1406)', () => {
 
             expect(await refreshTokens(stranger)).toBeNull()
             expect(await findRefreshToken(live.refreshToken)).not.toBeNull()
+        })
+    })
+
+    describe('rotation recovery — bounded retry and unknown state (SPR-2026-377)', () => {
+        it('returns an explicit unknown state while another request holds the claim', async () => {
+            const { issueTokens } = await loadAuth()
+            const { findRefreshToken, claimRefreshTokenRotation, findRotatedRefreshToken } = await loadDb()
+            const { rotateRefreshToken } = await loadRefreshService()
+
+            const tokens = await issueTokens(USER)
+            const row = (await findRefreshToken(tokens.refreshToken))!
+
+            // A first request claims the rotation, then stalls before finishing.
+            const claim = await claimRefreshTokenRotation(
+                tokens.refreshToken,
+                row.family_id!,
+                row.generation ?? 0,
+                row.expires_at,
+                { claimTimeoutMs: 60_000, maxAttempts: 3 },
+            )
+            expect(claim.state).toBe('claimed')
+
+            const result = await rotateRefreshToken(tokens.refreshToken)
+
+            expect(result.status).toBe('unknown')
+            if (result.status !== 'unknown') return
+            expect(result.reason).toBe('rotation_in_progress')
+            expect(result.retryAfterMs).toBeGreaterThan(0)
+
+            // No duplicate write: the token is still live and the claim is untouched.
+            expect(await findRefreshToken(tokens.refreshToken)).not.toBeNull()
+            const record = await findRotatedRefreshToken(tokens.refreshToken)
+            expect(record?.status).toBe('in_progress')
+            expect(record?.attempt_count).toBe(1)
+            expect(record?.successor_jti).toBeNull()
+        })
+
+        it('takes over an abandoned claim and recovers the session', async () => {
+            process.env.REFRESH_ROTATION_CLAIM_TIMEOUT_MS = '1'
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken, claimRefreshTokenRotation, findRotatedRefreshToken } = await loadDb()
+
+            const tokens = await issueTokens(USER)
+            const row = (await findRefreshToken(tokens.refreshToken))!
+            await claimRefreshTokenRotation(
+                tokens.refreshToken,
+                row.family_id!,
+                row.generation ?? 0,
+                row.expires_at,
+                { claimTimeoutMs: 1, maxAttempts: 3 },
+            )
+
+            // The claiming request died; the claim is now stale.
+            await sleep(5)
+
+            const result = await rotateRefreshToken(tokens.refreshToken)
+
+            expect(result.status).toBe('rotated')
+            if (result.status !== 'rotated') return
+            expect(result.recovered).toBe(true)
+            expect(result.tokens.refreshToken).not.toBe(tokens.refreshToken)
+
+            const record = await findRotatedRefreshToken(tokens.refreshToken)
+            expect(record?.status).toBe('completed')
+            expect(record?.attempt_count).toBe(2)
+            expect(record?.successor_jti).toBeTruthy()
+
+            // The recovered pair works normally.
+            const rotatedRow = await findRefreshToken(result.tokens.refreshToken)
+            expect(rotatedRow?.generation).toBe(1)
+            expect(rotatedRow?.family_id).toBe(row.family_id)
+        })
+
+        it('gives up after the attempt budget and reports exhaustion without revoking', async () => {
+            process.env.REFRESH_ROTATION_CLAIM_TIMEOUT_MS = '1'
+            process.env.REFRESH_ROTATION_MAX_ATTEMPTS = '1'
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken, claimRefreshTokenRotation, getRefreshTokenFamily } = await loadDb()
+
+            const tokens = await issueTokens(USER)
+            const row = (await findRefreshToken(tokens.refreshToken))!
+            await claimRefreshTokenRotation(
+                tokens.refreshToken,
+                row.family_id!,
+                row.generation ?? 0,
+                row.expires_at,
+                { claimTimeoutMs: 1, maxAttempts: 1 },
+            )
+            await sleep(5)
+
+            const result = await rotateRefreshToken(tokens.refreshToken)
+
+            expect(result.status).toBe('unknown')
+            if (result.status !== 'unknown') return
+            expect(result.reason).toBe('rotation_attempts_exhausted')
+
+            // Nothing destructive happened: the family is still usable after login.
+            const family = await getRefreshTokenFamily(row.family_id!)
+            expect(family?.revoked).toBe(false)
+        })
+
+        it('treats a finished rotation record as a replay, not an unknown state', async () => {
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken, recordRotatedRefreshToken, getRefreshTokenFamily } = await loadDb()
+
+            const tokens = await issueTokens(USER)
+            const row = (await findRefreshToken(tokens.refreshToken))!
+
+            // A rotation record exists as completed while the row is somehow still live.
+            await recordRotatedRefreshToken(tokens.refreshToken, row.family_id!, 0, row.expires_at)
+
+            const result = await rotateRefreshToken(tokens.refreshToken)
+
+            expect(result.status).toBe('rejected')
+            if (result.status !== 'rejected') return
+            expect(result.reason).toBe('reused_rotated_token')
+            expect((await getRefreshTokenFamily(row.family_id!))?.revoked).toBe(true)
+        })
+
+        it('does not issue a second pair when two refreshes race for the same token', async () => {
+            const { issueTokens, rotateRefreshToken } = await loadAuth()
+            const { findRefreshToken } = await loadDb()
+
+            const tokens = await issueTokens(USER)
+            const results = await Promise.all([
+                rotateRefreshToken(tokens.refreshToken),
+                rotateRefreshToken(tokens.refreshToken),
+            ])
+
+            const rotated = results.filter((r) => r.status === 'rotated')
+            expect(rotated).toHaveLength(1)
+            for (const result of results) {
+                expect(['rotated', 'unknown']).toContain(result.status)
+            }
+
+            const winner = rotated[0] as { status: 'rotated'; tokens: { refreshToken: string } }
+            const winnerRow = await findRefreshToken(winner.tokens.refreshToken)
+            expect(winnerRow?.generation).toBe(1)
         })
     })
 

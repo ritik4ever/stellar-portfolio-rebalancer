@@ -202,15 +202,49 @@ export interface RefreshTokenFamilyRow {
     revoked_reason: string | null
 }
 
+/**
+ * A rotation record is `in_progress` from the moment a request claims it until the
+ * next generation has been committed (`completed`). The intermediate state is what
+ * makes rotation recoverable: a token replayed while its rotation is in flight is
+ * not yet a proven replay, and a stale claim may be taken over a bounded number of
+ * times instead of logging the whole family out (SPR-2026-377).
+ */
+export type RotationStatus = 'in_progress' | 'completed'
+
 export interface RotatedTokenRow {
     token_hash: string
     family_id: string
     generation: number
     rotated_at: Date
+    expires_at: Date
+    status: RotationStatus
+    attempt_count: number
+    claimed_at: Date | null
+    completed_at: Date | null
+    successor_jti: string | null
+    successor_generation: number | null
+}
+
+/** Outcome of trying to claim a rotation record. */
+export type RotationClaimState =
+    /** This caller won the claim and may issue the next generation. */
+    | 'claimed'
+    /** Another request holds a live claim — the outcome is not known yet. */
+    | 'in_progress'
+    /** The rotation already finished — a replay. */
+    | 'completed'
+    /** The claim was abandoned and the attempt budget is spent. */
+    | 'exhausted'
+
+export interface RotationClaimResult {
+    state: RotationClaimState
+    /** Record snapshot for the non-claimed states (null when claimed). */
+    record: RotatedTokenRow | null
+    attemptCount: number
 }
 
 const inMemoryFamilies = new Map<string, RefreshTokenFamilyRow>()
-const inMemoryRotations = new Map<string, RotatedTokenRow & { expires_at: Date }>()
+const inMemoryRotations = new Map<string, RotatedTokenRow>()
 
 export function generateRefreshTokenFamilyId(): string {
     return randomBytes(16).toString('hex')
@@ -261,7 +295,11 @@ export async function advanceRefreshTokenFamily(id: string, generation: number):
     if (family) family.current_generation = generation
 }
 
-/** Record a token as rotated out so a later replay of it is detectable. */
+/**
+ * Record a token as already rotated out, in the finished state. Used by callers that
+ * retire a token outside the claim protocol; live rotation uses
+ * {@link claimRefreshTokenRotation} plus {@link completeRefreshTokenRotation}.
+ */
 export async function recordRotatedRefreshToken(
     token: string,
     familyId: string,
@@ -269,22 +307,142 @@ export async function recordRotatedRefreshToken(
     expiresAt: Date
 ): Promise<void> {
     const hash = tokenHash(token)
+    const now = new Date()
     if (isDbConfigured()) {
         await getPool().query(
-            `INSERT INTO refresh_token_rotations (token_hash, family_id, generation, expires_at)
-             VALUES ($1, $2, $3, $4)
+            `INSERT INTO refresh_token_rotations
+                 (token_hash, family_id, generation, expires_at, status, attempt_count, claimed_at, completed_at)
+             VALUES ($1, $2, $3, $4, 'completed', 1, $5, $5)
              ON CONFLICT (token_hash) DO NOTHING`,
-            [hash, familyId, generation, expiresAt]
+            [hash, familyId, generation, expiresAt, now]
         )
         return
     }
+    if (inMemoryRotations.has(hash)) return
     inMemoryRotations.set(hash, {
         token_hash: hash,
         family_id: familyId,
         generation,
-        rotated_at: new Date(),
+        rotated_at: now,
         expires_at: expiresAt,
+        status: 'completed',
+        attempt_count: 1,
+        claimed_at: now,
+        completed_at: now,
+        successor_jti: null,
+        successor_generation: null,
     })
+}
+
+/**
+ * Atomically claim the rotation of a token.
+ *
+ * The first caller inserts the record as `in_progress` and wins. A later caller wins
+ * only when the previous claim is older than `claimTimeoutMs` (the earlier request
+ * died mid-rotation) and the attempt budget is not spent. Every other case is
+ * reported back so the caller can answer with a definitive rejection or an explicit
+ * unknown state instead of guessing.
+ */
+export async function claimRefreshTokenRotation(
+    token: string,
+    familyId: string,
+    generation: number,
+    expiresAt: Date,
+    options: { claimTimeoutMs: number; maxAttempts: number }
+): Promise<RotationClaimResult> {
+    const hash = tokenHash(token)
+    const maxAttempts = Math.max(1, options.maxAttempts)
+
+    if (isDbConfigured()) {
+        const claim = await getPool().query<{ attempt_count: number }>(
+            `INSERT INTO refresh_token_rotations
+                 (token_hash, family_id, generation, expires_at, status, attempt_count, claimed_at)
+             VALUES ($1, $2, $3, $4, 'in_progress', 1, NOW())
+             ON CONFLICT (token_hash) DO UPDATE
+                SET status = 'in_progress',
+                    attempt_count = refresh_token_rotations.attempt_count + 1,
+                    claimed_at = NOW()
+              WHERE refresh_token_rotations.status = 'in_progress'
+                AND refresh_token_rotations.claimed_at <= NOW() - ($5::int * INTERVAL '1 millisecond')
+                AND refresh_token_rotations.attempt_count < $6
+             RETURNING attempt_count`,
+            [hash, familyId, generation, expiresAt, Math.max(0, options.claimTimeoutMs), maxAttempts]
+        )
+        const claimed = claim.rows[0]
+        if (claimed) {
+            return { state: 'claimed', record: null, attemptCount: claimed.attempt_count }
+        }
+        const record = await findRotatedRefreshToken(token)
+        if (!record) return { state: 'exhausted', record: null, attemptCount: maxAttempts }
+        return { state: classifyClaim(record, maxAttempts), record, attemptCount: record.attempt_count }
+    }
+
+    const now = new Date()
+    const existing = inMemoryRotations.get(hash)
+    if (!existing) {
+        inMemoryRotations.set(hash, {
+            token_hash: hash,
+            family_id: familyId,
+            generation,
+            rotated_at: now,
+            expires_at: expiresAt,
+            status: 'in_progress',
+            attempt_count: 1,
+            claimed_at: now,
+            completed_at: null,
+            successor_jti: null,
+            successor_generation: null,
+        })
+        return { state: 'claimed', record: null, attemptCount: 1 }
+    }
+
+    const claimExpired =
+        existing.status === 'in_progress' &&
+        existing.claimed_at !== null &&
+        now.getTime() - existing.claimed_at.getTime() >= Math.max(0, options.claimTimeoutMs)
+
+    if (claimExpired && existing.attempt_count < maxAttempts) {
+        existing.status = 'in_progress'
+        existing.attempt_count += 1
+        existing.claimed_at = now
+        return { state: 'claimed', record: null, attemptCount: existing.attempt_count }
+    }
+
+    return {
+        state: classifyClaim(existing, maxAttempts),
+        record: { ...existing },
+        attemptCount: existing.attempt_count,
+    }
+}
+
+function classifyClaim(record: RotatedTokenRow, maxAttempts: number): RotationClaimState {
+    if (record.status === 'completed') return 'completed'
+    if (record.attempt_count >= maxAttempts) return 'exhausted'
+    return 'in_progress'
+}
+
+/** Mark a claimed rotation finished and remember which token it produced. */
+export async function completeRefreshTokenRotation(
+    token: string,
+    successor: { successorJti: string | null; successorGeneration: number | null }
+): Promise<void> {
+    const hash = tokenHash(token)
+    const now = new Date()
+    if (isDbConfigured()) {
+        await getPool().query(
+            `UPDATE refresh_token_rotations
+                SET status = 'completed', completed_at = NOW(), successor_jti = $2, successor_generation = $3
+              WHERE token_hash = $1`,
+            [hash, successor.successorJti, successor.successorGeneration]
+        )
+        return
+    }
+    const entry = inMemoryRotations.get(hash)
+    if (!entry) return
+    entry.status = 'completed'
+    entry.completed_at = now
+    entry.successor_jti = successor.successorJti
+    entry.successor_generation = successor.successorGeneration
 }
 
 /** Look up a token in the rotated-out index — a hit means the token was replayed. */
@@ -292,18 +450,23 @@ export async function findRotatedRefreshToken(token: string): Promise<RotatedTok
     const hash = tokenHash(token)
     if (isDbConfigured()) {
         const result = await getPool().query<RotatedTokenRow>(
-            `SELECT token_hash, family_id, generation, rotated_at
+            `SELECT token_hash, family_id, generation, rotated_at, expires_at, status, attempt_count,
+                    claimed_at, completed_at, successor_jti, successor_generation
              FROM refresh_token_rotations WHERE token_hash = $1`,
             [hash]
         )
         const row = result.rows[0]
         if (!row) return null
-        return { ...row, rotated_at: new Date(row.rotated_at) }
+        return {
+            ...row,
+            rotated_at: new Date(row.rotated_at),
+            expires_at: new Date(row.expires_at),
+            claimed_at: row.claimed_at ? new Date(row.claimed_at) : null,
+            completed_at: row.completed_at ? new Date(row.completed_at) : null,
+        }
     }
     const entry = inMemoryRotations.get(hash)
-    if (!entry) return null
-    const { expires_at: _expires, ...row } = entry
-    return row
+    return entry ? { ...entry } : null
 }
 
 /**
