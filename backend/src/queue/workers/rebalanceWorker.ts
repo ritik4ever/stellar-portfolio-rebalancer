@@ -102,7 +102,13 @@ export async function processRebalanceJob(
       });
       const freshness = emitGuardrailOutcome({
         ...evaluated,
-        context: { ...evaluated.context, jobId: job.id, triggeredBy },
+        context: {
+          ...evaluated.context,
+          jobId: job.id,
+          triggeredBy,
+          action: "stop_current_job",
+          retryPolicy: "next_scheduled_cycle",
+        },
       });
       if (freshness.outcome !== "allowed") {
         logAudit("rebalance_deferred_stale_prices", {
@@ -114,7 +120,6 @@ export async function processRebalanceJob(
           priceAgeMs: freshness.context.priceAgeMs,
           queuedForMs: freshness.context.queuedForMs,
           maxAgeMs: freshness.context.maxAgeMs,
-          action: "stop_current_job",
           retryPolicy: "next_scheduled_cycle",
         });
         await releaseWorkerLock(portfolioId);

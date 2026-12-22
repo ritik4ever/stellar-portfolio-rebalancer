@@ -61,16 +61,16 @@ describe('Rebalance Job Queue – Integration Tests', () => {
   let worker: any;
 
   beforeAll(async () => {
-    // Start in-memory Redis server with generous timeout for CI binary download
+    // CI supplies a Redis service through REDIS_URL. Use it directly instead of
+    // downloading an in-memory Redis binary during the test run.
+    if (process.env.REDIS_URL) return;
     try {
       redisServer = await RedisMemoryServer.create();
       const host = await redisServer.getHost();
       const port = await redisServer.getPort();
       process.env.REDIS_URL = `redis://${host}:${port}`;
     } catch (err) {
-      if (!process.env.REDIS_URL) {
-        process.env.REDIS_URL = 'redis://127.0.0.1:6379';
-      }
+      process.env.REDIS_URL = 'redis://127.0.0.1:6379';
     }
   }, 120000);
 
