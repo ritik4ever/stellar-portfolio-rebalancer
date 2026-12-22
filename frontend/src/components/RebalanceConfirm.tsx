@@ -1,6 +1,8 @@
 import { useEffect, useState, useRef } from 'react'
 import { usePortfolioDetails, useRebalancePlan } from '../hooks/queries/usePortfolioQuery'
 import { useExecuteRebalanceMutation } from '../hooks/mutations/usePortfolioMutations'
+import { useNetworkExecutionGuard } from '../hooks/useNetworkExecutionGuard'
+import { getConfiguredNetwork, networkLabel } from '../utils/networkDetection'
 import { Button } from './ui/Button'
 import { Modal } from './ui/Modal'
 
@@ -86,7 +88,13 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
         && planTolerance != null
         && Number.isFinite(planTolerance)
         && Math.abs(activeTolerance - planTolerance) > 1e-9
-    const canConfirm = hasTrades && confirmed && !isFetching && !isError && !inFlight && !toleranceChanged
+    // Plans are quoted on the configured network. If a wallet network switch was
+    // rejected, timed out, or could not be confirmed, execution stays disabled.
+    // The quote is bound to the network it was priced on: the plan's own
+    // network when reported, otherwise the configured network.
+    const quoteNetwork = plan?.network ?? getConfiguredNetwork()
+    const networkGuard = useNetworkExecutionGuard(quoteNetwork)
+    const canConfirm = hasTrades && confirmed && !isFetching && !isError && !inFlight && !toleranceChanged && networkGuard.allowed
     const withinThreshold = boundary?.reasonCode === 'WITHIN_EVERY_THRESHOLD'
     const thresholdAmountCopy = boundary?.thresholdPercent != null && Number.isFinite(boundary.thresholdPercent)
         ? `${boundary.thresholdPercent.toFixed(2)} percentage points`
@@ -124,7 +132,13 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
         setExecutionError(null)
         setStatusAnnouncement('Submitting rebalance…')
         try {
-            const result = await execute.mutateAsync()
+            const result = await execute.mutateAsync({ quoteNetwork })
+            const finalStatus = result?.result?.status ?? result?.status
+            if (finalStatus === 'failed') {
+                const reason = result?.result?.failureReason ?? result?.result?.error ?? result?.failureReason
+                const txRef = result?.txId ?? result?.result?.txId ?? result?.result?.txHash
+                throw new Error(`${reason || 'Rebalance execution failed.'}${txRef ? ` (TX: ${txRef})` : ''}`)
+            }
             submittingRef.current = false
             setIsSubmitting(false)
             onSuccess?.(result)
@@ -149,7 +163,23 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                         {plan && !hasTrades ? 'Close' : 'Cancel'}
                     </Button>
                     {hasTrades && !isError && (
+                        <p id="rebalance-submit-hint" className="w-full min-w-0 break-words text-right text-xs text-gray-600 dark:text-gray-400">
+                            {inFlight
+                                ? 'Submission in progress. Extra clicks are ignored, so only one rebalance is sent.'
+                                : !networkGuard.allowed && networkGuard.message
+                                    ? networkGuard.message
+                                    : toleranceChanged
+                                    ? 'Refresh the plan to re-price trades before confirming.'
+                                    : isFetching
+                                        ? 'Refreshing the plan. Confirm becomes available when it finishes.'
+                                        : !confirmed
+                                            ? 'Check the review box to enable Confirm. Click it once: repeated clicks are ignored.'
+                                            : 'Click Confirm once. Repeated clicks are ignored while it submits.'}
+                        </p>
+                    )}
+                    {hasTrades && !isError && (
                         <Button
+                            aria-describedby="rebalance-submit-hint"
                             variant="primary"
                             onClick={handleConfirm}
                             disabled={!canConfirm}
@@ -226,6 +256,9 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                             ? 'Price age unavailable for one or more quotes.'
                             : <>Oldest quoted price as of <time dateTime={new Date(oldestQuoteMs).toISOString()}>{new Date(oldestQuoteMs).toLocaleString()}</time> ({quoteAgeMinutes === 0 ? 'less than 1 minute old' : `${quoteAgeMinutes} min old`}).</>}
                     </p>
+                    <p className="min-w-0 break-words" data-testid="rebalance-quote-network">
+                        Quoted on {networkLabel(quoteNetwork)}.
+                    </p>
                     {quote?.feedMeta.degraded && <p className="min-w-0 break-words">Some prices use a fallback feed.</p>}
                     {quote?.feedMeta.staleOrLimited && <p className="min-w-0 break-words">Some quoted prices may be stale.</p>}
                     {toleranceChanged && (
@@ -241,6 +274,20 @@ function RebalanceReview({ portfolioId, onClose, onSuccess }: Omit<RebalanceConf
                             <Button variant="secondary" size="sm" onClick={() => void refreshPlan()} disabled={isFetching || inFlight}>
                                 {isFetching ? 'Refreshing…' : 'Refresh plan'}
                             </Button>
+                        </div>
+                    )}
+                    {!networkGuard.allowed && (
+                        <div
+                            role="alert"
+                            data-testid="rebalance-network-guard"
+                            data-reason={networkGuard.reason ?? undefined}
+                            data-uncertain={networkGuard.uncertain ? 'true' : 'false'}
+                            className="min-w-0 space-y-1 break-words rounded border border-amber-300 bg-amber-50 p-2.5 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200"
+                        >
+                            <p className="font-semibold">
+                                {networkGuard.uncertain ? 'Wallet network not confirmed' : 'Wallet is on a different network'}
+                            </p>
+                            <p>{networkGuard.message}</p>
                         </div>
                     )}
                     <p className="min-w-0 break-words">Maximum slippage: {plan.maxSlippagePercent}%</p>

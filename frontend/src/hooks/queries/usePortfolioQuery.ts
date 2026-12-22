@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { api, ApiClientError, ENDPOINTS } from '../../config/api'
 import type { PriceFeedClientMeta } from './usePricesQuery'
+import type { StellarNetwork } from '../../utils/networkDetection'
 
 export const portfolioKeys = {
     all: ['portfolios'] as const,
@@ -47,6 +48,8 @@ export type RebalancePlanSnapshot = {
     estimatedSlippageBps: number
     estimatedFees: { xlm: number; usd: number; tradeCount: number }
     boundary: RebalancePlanBoundary
+    /** Network the plan was quoted on. When absent, the configured network (where the backend quotes) is assumed. */
+    network?: StellarNetwork
 }
 
 export type PortfolioCostSummary = {

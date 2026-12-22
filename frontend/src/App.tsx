@@ -20,6 +20,7 @@ import {
 } from './app/walletBoot'
 import BootDiagnosticsPanel from './components/BootDiagnosticsPanel'
 import { api, ENDPOINTS } from './config/api'
+import { fetchCurrentConsent } from './utils/consentStatus'
 import type { LegalDocType } from './components/Legal'
 import RealtimeStatusBanner from './components/RealtimeStatusBanner'
 import BackendCapabilitiesBanner from './components/BackendCapabilitiesBanner'
@@ -49,6 +50,7 @@ import Shortcuts from './components/Shortcuts'
 import Onboarding, { resetOnboarding } from './components/Onboarding'
 import OnboardingChecklist from './components/OnboardingChecklist'
 import { useNetworkDetection } from './hooks/useNetworkDetection'
+import { networkLabel } from './utils/networkDetection'
 import { NetworkSwitchModal } from './components/NetworkSwitchModal'
 
 function App() {
@@ -74,15 +76,36 @@ function App() {
     
     // Network detection and confirmation
     const {
+        configuredNetwork,
         walletNetwork,
         pendingWalletNetwork,
         confirmNetworkSwitch,
         cancelNetworkSwitch
     } = useNetworkDetection()
-    
+
+    // The switch dialog unmounts on confirm/cancel, so the outcome is announced
+    // from here, where the live region survives it.
+    const [networkAnnouncement, setNetworkAnnouncement] = useState('')
+
     const handleConfirmNetworkSwitch = async () => {
+        if (pendingWalletNetwork) {
+            const label = networkLabel(pendingWalletNetwork)
+            const allowed = configuredNetwork !== 'unknown' && pendingWalletNetwork !== configuredNetwork
+                ? ` This app only accepts ${networkLabel(configuredNetwork)}; transactions will fail until your wallet is back on it.`
+                : ''
+            setNetworkAnnouncement(`Network switch confirmed. The app now treats your wallet as being on ${label}.${allowed}`)
+        }
         confirmNetworkSwitch()
         await queryClient.invalidateQueries()
+    }
+
+    const handleCancelNetworkSwitch = () => {
+        if (pendingWalletNetwork && walletNetwork) {
+            setNetworkAnnouncement(
+                `Network switch cancelled. The app keeps ${networkLabel(walletNetwork)}; your wallet remains on ${networkLabel(pendingWalletNetwork)}.`,
+            )
+        }
+        cancelNetworkSwitch()
     }
     
     const [apiCompatibility, setApiCompatibility] = useState<ApiCompatibilityResult | null>(null)
@@ -185,16 +208,9 @@ function App() {
         }
     }, [])
 
-    const checkConsent = async (userId: string): Promise<boolean> => {
-        try {
-            const res = await api.get<{ accepted: boolean }>(
-                `${ENDPOINTS.CONSENT_STATUS}?userId=${encodeURIComponent(userId)}`
-            )
-            return !!res?.accepted
-        } catch {
-            return false
-        }
-    }
+    // Version- and decision-aware: an acceptance of an older policy version, or
+    // a withdrawal still being saved, does not count as consent.
+    const checkConsent = (userId: string): Promise<boolean> => fetchCurrentConsent(userId)
 
     const applyAuthenticatedWallet = async (pk: string, navigateToDashboard: boolean) => {
         setIsConnecting(true)
@@ -384,12 +400,16 @@ function App() {
                     }
                 }}
             />
+            <p role="status" aria-live="polite" className="sr-only" data-testid="network-switch-announcement">
+                {networkAnnouncement}
+            </p>
             {pendingWalletNetwork && walletNetwork && (
                 <NetworkSwitchModal
                     currentNetwork={walletNetwork}
                     pendingNetwork={pendingWalletNetwork}
+                    configuredNetwork={configuredNetwork}
                     onConfirm={handleConfirmNetworkSwitch}
-                    onCancel={cancelNetworkSwitch}
+                    onCancel={handleCancelNetworkSwitch}
                 />
             )}
             <Onboarding />
