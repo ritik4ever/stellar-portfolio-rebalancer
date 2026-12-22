@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { candleBucketStart, describeCandleFreshness, findCandleGaps, INTERVAL_MS } from './candleGaps'
+import { candleBucketStart, describeCandleFreshness, findCandleGaps, INTERVAL_MS, summarizeCandleCoverage } from './candleGaps'
 import type { OHLCVCandle } from '../hooks/queries/usePriceCandlestickQuery'
 
 const H = INTERVAL_MS['1H']
@@ -49,5 +49,21 @@ describe('candleBucketStart', () => {
   it('aligns weeks to Monday UTC', () => {
     const thursday = Date.UTC(2026, 3, 2, 15) // 2026-04-02 is a Thursday
     expect(new Date(candleBucketStart(thursday, '1W')).toISOString()).toBe('2026-03-30T00:00:00.000Z')
+  })
+})
+
+describe('summarizeCandleCoverage', () => {
+  it('returns canonical gap, largestGap, freshness, and sourceTimestamp for a short interval', () => {
+    const series = [0, 1, 3, 4].map((i) => candle(base + i * H))
+    const summary = summarizeCandleCoverage(series, '1H', base + 4 * H + 10 * 60_000)
+
+    expect(summary).toEqual({
+      interval: '1H',
+      gaps: [{ after: base + H, before: base + 3 * H, missing: 1 }],
+      missingCandles: 1,
+      largestGap: { after: base + H, before: base + 3 * H, missing: 1 },
+      freshness: { latestCandleAt: base + 4 * H, trailingMissing: 0, stale: false },
+      sourceTimestamp: base + 4 * H,
+    })
   })
 })

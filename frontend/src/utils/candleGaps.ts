@@ -81,3 +81,40 @@ export function describeCandleFreshness(
     const trailingMissing = Math.max(0, Math.round((current - candleBucketStart(latest, interval)) / INTERVAL_MS[interval]) - 1)
     return { latestCandleAt: latest, trailingMissing, stale: trailingMissing >= 1 }
 }
+
+export interface CandleCoverageSummary {
+    interval: CandlestickInterval
+    gaps: CandleGap[]
+    missingCandles: number
+    largestGap: CandleGap | null
+    freshness: CandleFreshness
+    /** Canonical source timestamp (ms): start time of the newest candle, or null when empty. */
+    sourceTimestamp: number | null
+}
+
+/**
+ * Canonical gap, staleness, and source-timestamp summary shared by every
+ * consumer of `usePriceCandlestick` so missing candles and source timestamps
+ * are observed consistently across views.
+ */
+export function summarizeCandleCoverage(
+    candles: readonly OHLCVCandle[],
+    interval: CandlestickInterval,
+    now: number = Date.now(),
+): CandleCoverageSummary {
+    const gaps = findCandleGaps(candles, interval)
+    const missingCandles = gaps.reduce((sum, g) => sum + g.missing, 0)
+    const largestGap = gaps.reduce<CandleGap | null>(
+        (max, g) => (!max || g.missing > max.missing ? g : max),
+        null,
+    )
+    const freshness = describeCandleFreshness(candles, interval, now)
+    return {
+        interval,
+        gaps,
+        missingCandles,
+        largestGap,
+        freshness,
+        sourceTimestamp: freshness.latestCandleAt,
+    }
+}

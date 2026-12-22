@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { api, ENDPOINTS } from '../../config/api'
+import { summarizeCandleCoverage, type CandleCoverageSummary } from '../../utils/candleGaps'
 
 // ── types ──────────────────────────────────────────────────────────────────────
 
@@ -19,6 +20,10 @@ export interface PriceChartResponse {
     asset: string
     interval: CandlestickInterval
     candles: OHLCVCandle[]
+    /** Canonical source timestamp (ms) of the latest candle in this batch. */
+    sourceTimestamp?: number | null
+    /** Canonical gap and freshness summary for this candle batch. */
+    coverage?: CandleCoverageSummary
 }
 
 // ── query keys ─────────────────────────────────────────────────────────────────
@@ -130,7 +135,15 @@ export function usePriceCandlestick(
                 }))
                 .filter((c) => Number.isFinite(c.time) && c.high >= c.low)
                 .sort((a, b) => a.time - b.time)
-            return { asset: asset!, interval, candles: aggregateCandles(candles, interval) }
+            const aggregated = aggregateCandles(candles, interval)
+            const coverage = summarizeCandleCoverage(aggregated, interval)
+            return {
+                asset: asset!,
+                interval,
+                candles: aggregated,
+                sourceTimestamp: coverage.sourceTimestamp,
+                coverage,
+            }
         },
         enabled: !!asset,
         staleTime: 60_000,
