@@ -1,7 +1,7 @@
 # Stellar Portfolio Rebalancer
-
+ 
 <p align="center">
-  <img src="https://img.shields.io/badge/Stellar-Reflector%20Protocol-blue" alt="Stellar" />
+  <img src="https://img.shields.io/badge/Stellar-Reflector%20Protocol-blue" alt="Stellar" /> 
   <img src="https://img.shields.io/badge/Soroban-Smart%20Contracts-orange" alt="Soroban" />
   <img src="https://img.shields.io/badge/Backend-Node.js%20%2F%20Express%20%2F%20TypeScript-green" alt="Backend" />
   <img src="https://img.shields.io/badge/license-MIT-brightgreen" alt="License" />
@@ -41,6 +41,9 @@ It helps users maintain optimal asset allocation through automated rebalancing t
   Controls and chart details must remain operable at 320px and 200% text size without horizontal clipping.
 * **Demo Mode** – $10,000 simulated portfolio for testing.
 * **Trust & Transparency** – Landing page summarizes architecture, risk controls, and observability; legal documents show a fixed version and effective date.
+* **Rate-Limit Telemetry Scope (SPR-2026-399/400)** – Burst diagnostics will trace success, rejection, and upstream 429 outcomes with window, policy, retry signal, and a redacted correlation ID, with tests for threshold crossings and duplicate effects.
+* **Contract Diagnostics Scope (SPR-2026-401/403)** – Cache boundaries must preserve checked network, contract ID, and result age when a contract ID changes, including bounded RPC refresh and authorization checks.
+* **Safe Verification** – These observability changes use testnet or mocks, leave unrelated rate-limit and rebalance behavior unchanged, and avoid exposing credentials in logs or responses.
 
 ---
 

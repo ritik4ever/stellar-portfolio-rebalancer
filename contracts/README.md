@@ -16,6 +16,21 @@ trades, complete resulting balance map, and total fees. Failed invocations
 emit no committed event; Soroban rolls back contract and token changes in that
 invocation.
 
+## Amount conversion
+
+Portfolio balances remain integer token base units. Conversion uses the
+asset's configured decimal count (0 through 18), a 14-decimal oracle price, and
+7-decimal USD amounts:
+
+- USD amount = `token base units * price / 10^(asset decimals + 7)`
+- Token base units = `USD amount * 10^(asset decimals + 7) / price`
+
+Contract valuation and rebalance conversions use checked `i128` arithmetic.
+A non-positive price returns `InvalidPrice`, unsupported decimals return
+`InvalidAssetDecimals`, and overflow returns `ArithmeticOverflow`. Division
+truncates toward zero; no floating-point conversion is used. Seven-decimal
+assets retain the existing conversion scale.
+
 ## Toolchain
 
 The contract pins `soroban-sdk = "27.0.2"`. Use the pinned nightly toolchain
