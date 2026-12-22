@@ -2,7 +2,7 @@ import { Router, Request, Response } from 'express'
 import {
     getAuthConfig,
     issueTokens,
-    refreshTokens,
+    rotateRefreshToken,
     logout,
     revokeDeviceSession,
     issueChallenge,
@@ -105,10 +105,26 @@ router.post('/refresh', validateRequest(refreshTokenSchema, 400), async (req: Re
             return fail(res, 503, 'SERVICE_UNAVAILABLE', 'JWT auth not configured')
         }
         const { refreshToken } = req.body
-        const tokens = await refreshTokens(refreshToken)
-        if (!tokens) {
-            return fail(res, 401, 'UNAUTHORIZED', 'Invalid or expired refresh token')
+        const result = await rotateRefreshToken(refreshToken)
+        if (result.status === 'unknown') {
+            // The rotation may or may not have committed. Tell the client to retry
+            // after a delay instead of treating the token as revoked.
+            const retryAfterSec = Math.max(1, Math.ceil(result.retryAfterMs / 1000))
+            res.setHeader('Retry-After', String(retryAfterSec))
+            return fail(
+                res,
+                409,
+                'REFRESH_STATE_UNKNOWN',
+                'Refresh outcome is not known yet. Retry after the indicated delay or sign in again.',
+                { reason: result.reason, retryAfterMs: result.retryAfterMs },
+            )
         }
+        if (result.status === 'rejected') {
+            return fail(res, 401, 'UNAUTHORIZED', 'Invalid or expired refresh token', {
+                reason: result.reason,
+            })
+        }
+        const tokens = result.tokens
         return ok(res, {
             accessToken: tokens.accessToken,
             refreshToken: tokens.refreshToken,

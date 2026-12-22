@@ -22,6 +22,8 @@ vi.mock('../db/refreshTokenDb.js', () => ({
   generateRefreshTokenFamilyId: vi.fn(() => 'family-id'),
   getRefreshTokenFamily: vi.fn(),
   recordRotatedRefreshToken: vi.fn(),
+  claimRefreshTokenRotation: vi.fn(),
+  completeRefreshTokenRotation: vi.fn(),
   revokeRefreshTokenFamily: vi.fn(),
 }))
 vi.mock('../observability/metrics.js', () => metricsDouble)

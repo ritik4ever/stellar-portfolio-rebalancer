@@ -158,5 +158,13 @@
   {
     "file": "015_refresh_token_families.up.sql",
     "sha256": "4f01f574b0e668c46352c1cb85f8c2da6c3c68576b3cf686c29e8441f6e0dadb"
+  },
+  {
+    "file": "016_refresh_rotation_recovery.down.sql",
+    "sha256": "266632d1e7cf7d0cff87f73fbed47acc8f176949cf16d12518a01a41f2aefd34"
+  },
+  {
+    "file": "016_refresh_rotation_recovery.up.sql",
+    "sha256": "dfac21703f24ac8dc6d41ccc6a8d2239070ff5425ad5a36d6f1b074d7dd1dba2"
   }
 ]

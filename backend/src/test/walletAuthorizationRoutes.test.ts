@@ -19,6 +19,7 @@ vi.mock('../db/refreshTokenDb.js', () => ({
     deleteAllRefreshTokensForUser: vi.fn(), generateRefreshTokenId: vi.fn(() => 'session-id'),
     generateRefreshTokenFamilyId: vi.fn(() => 'family-id'), getRefreshTokenFamily: vi.fn(),
     revokeRefreshTokenFamily: vi.fn(), recordRotatedRefreshToken: vi.fn(), findRotatedRefreshToken: vi.fn(),
+    claimRefreshTokenRotation: vi.fn(), completeRefreshTokenRotation: vi.fn(),
 }))
 vi.mock('../observability/metrics.js', () => ({ recordAuthSecurityEvent: vi.fn() }))
 vi.mock('../services/tokenRevocation.js', () => ({ tokenRevocationService: {} }))

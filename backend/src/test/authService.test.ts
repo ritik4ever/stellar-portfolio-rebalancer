@@ -25,6 +25,11 @@ vi.mock("../db/refreshTokenDb.js", () => ({
   advanceRefreshTokenFamily: vi.fn(() => Promise.resolve()),
   recordRotatedRefreshToken: vi.fn(() => Promise.resolve()),
   findRotatedRefreshToken: vi.fn(() => Promise.resolve(null)),
+  // rotation recovery claim protocol (SPR-2026-377)
+  claimRefreshTokenRotation: vi.fn(() =>
+    Promise.resolve({ state: "claimed", record: null, attemptCount: 1 })
+  ),
+  completeRefreshTokenRotation: vi.fn(() => Promise.resolve()),
   revokeRefreshTokenFamily: vi.fn(() => Promise.resolve(0)),
   pruneExpiredRotations: vi.fn(() => Promise.resolve(0)),
 }));
