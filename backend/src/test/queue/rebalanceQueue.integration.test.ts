@@ -59,11 +59,17 @@ describe('Rebalance Job Queue – Integration Tests', () => {
   let queue: any;
   let dlq: any;
   let worker: any;
+  let previousRedisUrl: string | undefined;
 
   beforeAll(async () => {
-    // CI supplies a Redis service through REDIS_URL. Use it directly instead of
-    // downloading an in-memory Redis binary during the test run.
+    previousRedisUrl = process.env.REDIS_URL;
     if (process.env.REDIS_URL) return;
+    // CI publishes its Redis service on port 6380 so unrelated tests that
+    // assume no Redis on the default port keep their fallback behavior.
+    if (process.env.CI) {
+      process.env.REDIS_URL = 'redis://localhost:6380';
+      return;
+    }
     try {
       redisServer = await RedisMemoryServer.create();
       const host = await redisServer.getHost();
@@ -80,6 +86,11 @@ describe('Rebalance Job Queue – Integration Tests', () => {
       try {
         await redisServer.stop();
       } catch {}
+    }
+    if (previousRedisUrl === undefined) {
+      delete process.env.REDIS_URL;
+    } else {
+      process.env.REDIS_URL = previousRedisUrl;
     }
   }, 30000);
 

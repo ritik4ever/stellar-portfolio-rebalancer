@@ -55,7 +55,7 @@ jobs:
       redis:
         image: redis:7
         ports:
-          - 6379:6379
+          - 6380:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -85,7 +85,6 @@ jobs:
         env:
           QUARANTINE_MODE: ${{ env.QUARANTINE_MODE }}
           NODE_ENV: test
-          REDIS_URL: redis://localhost:6379
         run: |
           npm run test:shard -- \
             --shard=${{ matrix.shard }}/${{ matrix.total }} \

@@ -57,7 +57,7 @@ jobs:
       redis:
         image: redis:7
         ports:
-          - 6379:6379
+          - 6380:6379
         options: >-
           --health-cmd "redis-cli ping"
           --health-interval 10s
@@ -86,8 +86,6 @@ jobs:
 
       - name: Run tests (shard ${{ matrix.shard }})
         working-directory: ./backend
-        env:
-          REDIS_URL: redis://localhost:6379
         run: npm run test:shard -- --shard=${{ matrix.shard }}/${{ env.SHARD_TOTAL }}
 
       - name: Upload shard blob report
