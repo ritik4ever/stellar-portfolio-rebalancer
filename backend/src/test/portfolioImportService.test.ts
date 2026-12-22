@@ -9,6 +9,7 @@ import {
 vi.mock('../services/assetRegistryService.js', () => ({
   assetRegistryService: {
     getBySymbol: (sym: string) => {
+      if (sym === 'REGISTRY_ERROR') throw new Error('registry unavailable')
       const registry: Record<string, { enabled: boolean; isQuarantined: boolean }> = {
         XLM: { enabled: true, isQuarantined: false },
         USDC: { enabled: true, isQuarantined: false },
@@ -68,6 +69,24 @@ describe('portfolioImportService - structured error array', () => {
         (e) => e.field === 'asset' && e.row === 3,
       )
       expect(assetErrors.length).toBeGreaterThan(0)
+    }
+  })
+
+  it('reports a failed registry lookup as an unknown asset and continues validating a large import', async () => {
+    const rows = Array.from({ length: 500 }, (_, index) => ({
+      asset: index === 247 ? 'REGISTRY_ERROR' : 'XLM',
+      allocation_pct: index === 247 ? 0 : index === 0 ? 100 : 0,
+    }))
+
+    const result = await validateAndBuildAllocations({ rows, initialRowErrors: [] })
+
+    expect('errors' in result).toBe(true)
+    if ('errors' in result) {
+      expect(result.errors).toContainEqual(expect.objectContaining({
+        row: 249,
+        field: 'asset',
+        message: 'Asset validation unavailable for: REGISTRY_ERROR',
+      }))
     }
   })
 

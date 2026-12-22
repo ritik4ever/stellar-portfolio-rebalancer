@@ -341,7 +341,17 @@ async function validateAssetCodes(assets: string[]): Promise<{ valid: Set<string
   // We'll use assetRegistryService.getBySymbol.
   for (const asset of assets) {
     const sym = normalizeAssetCode(asset)
-    const rec = assetRegistryService.getBySymbol(sym)
+    let rec: ReturnType<typeof assetRegistryService.getBySymbol>
+    try {
+      rec = assetRegistryService.getBySymbol(sym)
+    } catch (error) {
+      // A registry failure for one symbol must not discard validation results
+      // for the rest of a large import. Treat this symbol as unknown and let
+      // the caller retry the import after the registry is available.
+      logger.warn('[WARN] Portfolio import asset lookup failed', { asset: sym, error })
+      errors.push({ row: 0, field: 'asset', message: `Asset validation unavailable for: ${sym}` })
+      continue
+    }
     if (!rec) {
       errors.push({ row: 0, field: 'asset', message: `Invalid or unknown asset code: ${sym}` })
     } else if (!rec.enabled) {
