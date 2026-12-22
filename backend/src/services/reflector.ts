@@ -93,11 +93,12 @@ export class ReflectorService {
         this.oracleCacheTtlSeconds = Number.isFinite(rawTtl) && rawTtl >= 0 ? rawTtl : 30
         this.coinGeckoFallbackCache = new CoinGeckoFallbackCache(readCoinGeckoFallbackTtlMs())
 
-        // Initialize cache metrics reporting
-        this.startCacheMetricsReporting()
-        
         // Record initial TTL configuration
         recordCacheTtl(Math.floor(this.CACHE_DURATION / 1000))
+
+        // Start the reporting interval last so a constructor that throws
+        // never leaves a timer running for an instance nobody holds.
+        this.startCacheMetricsReporting()
     }
 
     /** Asset list from registry; fallback to default 4 if registry empty */

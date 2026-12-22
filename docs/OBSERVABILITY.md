@@ -110,6 +110,8 @@ Frontend Sentry is configured at build time through Vite env vars in [frontend/.
 
 An application error boundary captures render failures and reports them to Sentry.
 
+Wallet network switch attempts emit a `wallet_network_switch` analytics event and a `wallet.network` Sentry breadcrumb per phase (`pending`, `committed`, `not_committed`), keyed by a redacted `nsw-…` reference. See [Wallet troubleshooting](WALLET_TROUBLESHOOTING.md#switch-rejected-timed-out-or-interrupted-by-a-reload).
+
 
 
 ## Running The Stack
