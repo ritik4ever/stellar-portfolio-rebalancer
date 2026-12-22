@@ -21,7 +21,14 @@ vi.mock('../db/refreshTokenDb.js', () => ({
     revokeRefreshTokenFamily: vi.fn(), recordRotatedRefreshToken: vi.fn(), findRotatedRefreshToken: vi.fn(),
 }))
 vi.mock('../observability/metrics.js', () => ({ recordAuthSecurityEvent: vi.fn() }))
-vi.mock('../services/tokenRevocation.js', () => ({ tokenRevocationService: {} }))
+vi.mock('../services/tokenRevocation.js', () => ({
+  hashAuthToken: (t: string) => t,
+  tokenRevocationService: {
+    isAccessTokenRevoked: vi.fn().mockResolvedValue(false),
+    addRevokedToken: vi.fn().mockResolvedValue(undefined),
+    revokeAllForUser: vi.fn().mockResolvedValue(undefined),
+  },
+}))
 vi.mock('../middleware/requireJwt.js', () => ({ requireJwt: vi.fn() }))
 vi.mock('../middleware/rateLimit.js', () => ({ authRateLimiter: vi.fn() }))
 

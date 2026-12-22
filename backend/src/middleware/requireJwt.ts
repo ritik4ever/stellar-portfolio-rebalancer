@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express'
 import jwt from 'jsonwebtoken'
 import { getAuthConfig } from '../services/authService.js'
+import { tokenRevocationService } from '../services/tokenRevocation.js'
 import { fail } from '../utils/apiResponse.js'
 
 export interface JwtUser {
@@ -20,33 +21,48 @@ declare global {
     }
 }
 
-export function requireJwt(req: Request, res: Response, next: NextFunction): void {
-    const authHeader = req.headers.authorization
-    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined
-    if (!token) {
-        fail(res, 401, 'UNAUTHORIZED', 'Missing or invalid Authorization header')
-        return
-    }
+export async function requireJwt(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+        const authHeader = req.headers.authorization
+        const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined
+        if (!token) {
+            fail(res, 401, 'UNAUTHORIZED', 'Missing or invalid Authorization header')
+            return
+        }
 
-    const verification = verifyAccessTokenWithRotation(token)
-    if (!verification.ok) {
-        const isExpired = verification.reason === 'expired'
-        fail(
-            res,
-            401,
-            isExpired ? 'TOKEN_EXPIRED' : 'UNAUTHORIZED',
-            isExpired ? 'Access token expired' : 'Invalid access token'
+        const verification = verifyAccessTokenWithRotation(token)
+        if (!verification.ok) {
+            const isExpired = verification.reason === 'expired'
+            fail(
+                res,
+                401,
+                isExpired ? 'TOKEN_EXPIRED' : 'UNAUTHORIZED',
+                isExpired ? 'Access token expired' : 'Invalid access token'
+            )
+            return
+        }
+
+        const revoked = await tokenRevocationService.isAccessTokenRevoked(
+            token,
+            verification.payload.sub,
+            typeof verification.payload.iat === 'number' ? verification.payload.iat : undefined,
         )
-        return
-    }
+        if (revoked) {
+            fail(res, 401, 'UNAUTHORIZED', 'Token revoked')
+            return
+        }
 
-    req.user = { address: verification.payload.sub }
-    next()
+        req.user = { address: verification.payload.sub }
+        ;(req as any).auth = { exp: verification.payload.exp }
+        next()
+    } catch {
+        fail(res, 401, 'UNAUTHORIZED', 'Invalid access token')
+    }
 }
 
-export function requireJwtWhenEnabled(req: Request, res: Response, next: NextFunction): void {
+export function requireJwtWhenEnabled(req: Request, res: Response, next: NextFunction): void | Promise<void> {
     if (!getAuthConfig().enabled) return next()
-    requireJwt(req, res, next)
+    return requireJwt(req, res, next)
 }
 
 function verifyAccessTokenWithRotation(token: string):

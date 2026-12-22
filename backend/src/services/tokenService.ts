@@ -7,6 +7,8 @@ import {
 } from '../db/refreshTokenDb.js';
 import { logger, logAudit } from "../utils/logger.js";
 import type { RefreshTokenMetadata } from "../types/index.js";
+import { createHash } from 'node:crypto';
+import { tokenRevocationService } from './tokenRevocation.js';
 
 const ACCESS_EXPIRY_SEC = parseInt(
   process.env.JWT_ACCESS_EXPIRY_SEC || "900",
@@ -181,6 +183,11 @@ export async function logout(
     const row = await findRefreshToken(refreshToken);
     if (row) {
       await deleteRefreshTokenById(row.id).catch(() => {});
+      const remainingTtlSec = Math.max(0, Math.ceil((row.expires_at.getTime() - Date.now()) / 1000));
+      await tokenRevocationService.addRevokedToken(
+        createHash('sha256').update(refreshToken).digest('hex'),
+        remainingTtlSec,
+      );
       recordAuthAuditEvent({
         action: "revocation",
         userAddress: row.user_address,
@@ -198,6 +205,7 @@ export async function logout(
         userId: address,
         count,
       });
+      await tokenRevocationService.revokeAllForUser(address);
       recordAuthAuditEvent({
         action: "revocation",
         userAddress: address,

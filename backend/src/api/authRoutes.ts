@@ -9,6 +9,7 @@ import {
     authenticateWalletSignature,
     getRecentAuthAuditEvents
 } from '../services/authService.js'
+import { tokenRevocationService, hashAuthToken } from '../services/tokenRevocation.js'
 import { createChallenge, verifyChallenge, InvalidSignatureError } from '../services/stellarAuthService.js'
 import { requireJwt } from '../middleware/requireJwt.js'
 import { authRateLimiter } from '../middleware/rateLimit.js'
@@ -124,6 +125,16 @@ router.post('/logout', requireJwt, validateRequest(logoutSchema), async (req: Re
     try {
         const refreshToken = req.body?.refreshToken
         const address = req.user?.address
+        const accessToken = req.headers.authorization?.startsWith('Bearer ')
+            ? req.headers.authorization.slice(7)
+            : undefined
+        if (accessToken) {
+            const exp = (req as any).auth?.exp
+            const remainingTtlSec = typeof exp === 'number'
+                ? Math.max(1, Math.ceil(exp - Date.now() / 1000))
+                : 900
+            await tokenRevocationService.addRevokedToken(hashAuthToken(accessToken), remainingTtlSec)
+        }
         await logout(refreshToken, address)
         return ok(res, { message: 'Logged out' })
     } catch (error) {
@@ -138,6 +149,7 @@ router.post('/logout-all', requireJwt, validateRequest(logoutAllSchema), async (
         if (bodyAddress && typeof bodyAddress === 'string' && bodyAddress.trim() !== address) {
             return fail(res, 403, 'FORBIDDEN', 'Address mismatch')
         }
+        await tokenRevocationService.revokeAllForUser(address)
         await logout(undefined, address)
         return ok(res, { message: 'Logged out' })
     } catch (error) {

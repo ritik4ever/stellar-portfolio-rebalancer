@@ -3,11 +3,14 @@ import { verifyAccessTokenForWebSocket } from '../middleware/requireJwt.js';
 import { logger } from '../utils/logger.js';
 import { ReflectorService } from '../services/reflector.js';
 import { portfolioStorage } from '../services/portfolioStorage.js';
+import { tokenRevocationService } from '../services/tokenRevocation.js';
 
 interface PortfolioWebSocket extends WebSocket {
     isAlive: boolean;
     userId?: string;
     portfolioId?: string;
+    accessToken?: string;
+    tokenIssuedAt?: number;
     lastActivityTime: number;
 }
 
@@ -29,28 +32,49 @@ export const initPortfolioFeedWebSocket = (wss: WebSocketServer) => {
 
     // Heartbeat & Stale Connection Cleanup
     const interval = setInterval(() => {
-        const now = Date.now();
-        wss.clients.forEach((ws) => {
-            const client = ws as PortfolioWebSocket;
+        void (async () => {
+            const now = Date.now();
+            await Promise.all(Array.from(wss.clients).map(async (ws) => {
+                const client = ws as PortfolioWebSocket;
 
-            if (now - client.lastActivityTime > INACTIVITY_TIMEOUT_MS) {
-                logger.info('[WS Portfolio] Terminating stale connection', { portfolioId: client.portfolioId, userId: client.userId });
-                return ws.terminate();
-            }
+                if (now - client.lastActivityTime > INACTIVITY_TIMEOUT_MS) {
+                    logger.info('[WS Portfolio] Terminating stale connection', { portfolioId: client.portfolioId, userId: client.userId });
+                    return ws.terminate();
+                }
 
-            if (client.isAlive === false) {
-                logger.info('[WS Portfolio] Terminating unresponsive connection', { portfolioId: client.portfolioId, userId: client.userId });
-                return ws.terminate();
-            }
+                if (client.userId && client.accessToken) {
+                    try {
+                        const revoked = await tokenRevocationService.isAccessTokenRevoked(client.accessToken, client.userId, client.tokenIssuedAt);
+                        if (revoked) {
+                            logger.info('[WS Portfolio] Terminating connection — token revoked', {
+                                userId: client.userId,
+                                portfolioId: client.portfolioId
+                            });
+                            ws.close(1008, 'Token revoked');
+                            return;
+                        }
+                    } catch (error) {
+                        logger.warn('[WS Portfolio] Revocation check failed during heartbeat', {
+                            userId: client.userId,
+                            portfolioId: client.portfolioId,
+                            error: error instanceof Error ? error.message : String(error)
+                        });
+                    }
+                }
 
-            client.isAlive = false;
-            ws.ping();
-            
-            
-            if (ws.readyState === WebSocket.OPEN) {
-                ws.send(JSON.stringify({ type: 'HEARTBEAT', timestamp: Date.now() }));
-            }
-        });
+                if (client.isAlive === false) {
+                    logger.info('[WS Portfolio] Terminating unresponsive connection', { portfolioId: client.portfolioId, userId: client.userId });
+                    return ws.terminate();
+                }
+
+                client.isAlive = false;
+                ws.ping();
+
+                if (ws.readyState === WebSocket.OPEN) {
+                    ws.send(JSON.stringify({ type: 'HEARTBEAT', timestamp: Date.now() }));
+                }
+            }));
+        })();
     }, HEARTBEAT_INTERVAL_MS);
 
     // Broadcast Portfolio Value
@@ -111,7 +135,15 @@ export const initPortfolioFeedWebSocket = (wss: WebSocketServer) => {
             return;
         }
 
+        const revoked = await tokenRevocationService.isAccessTokenRevoked(token, verification.payload.sub);
+        if (revoked) {
+            ws.close(1008, 'Token revoked');
+            return;
+        }
+
         client.userId = verification.payload.sub;
+        client.accessToken = token;
+        client.tokenIssuedAt = typeof verification.payload.iat === 'number' ? verification.payload.iat : undefined;
 
         // Verify portfolio ownership
         try {
@@ -151,10 +183,26 @@ export const initPortfolioFeedWebSocket = (wss: WebSocketServer) => {
             client.lastActivityTime = Date.now();
         });
 
-        ws.on('message', (message) => {
+        ws.on('message', async (message) => {
             client.isAlive = true;
             client.lastActivityTime = Date.now();
-            
+
+            if (client.userId && client.accessToken) {
+                try {
+                    const revoked = await tokenRevocationService.isAccessTokenRevoked(client.accessToken, client.userId, client.tokenIssuedAt);
+                    if (revoked) {
+                        ws.close(1008, 'Token revoked');
+                        return;
+                    }
+                } catch (error) {
+                    logger.warn('[WS Portfolio] Revocation check failed on message', {
+                        userId: client.userId,
+                        portfolioId: client.portfolioId,
+                        error: error instanceof Error ? error.message : String(error)
+                    });
+                }
+            }
+
             try {
                 const data = JSON.parse(message.toString());
                 if (data.type === 'PING') {

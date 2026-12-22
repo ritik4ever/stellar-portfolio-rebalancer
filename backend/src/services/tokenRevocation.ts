@@ -2,15 +2,20 @@ import Redis from 'ioredis'
 import { REDIS_URL, isRedisAvailable } from '../queue/connection.js'
 import { logger } from '../utils/logger.js'
 import { getRedisClientOptions } from '../config/redisConnectionOptions.js'
+import { createHash } from 'node:crypto'
 
 const REVOKED_PREFIX = 'revoked_token:'
-const REVOKED_USER_PREFIX = 'revoked_user:'
+const REVOKED_USER_BEFORE_PREFIX = 'revoked_user_before:'
 const REVOKED_USER_TTL_SEC = 7 * 24 * 60 * 60
+
+export function hashAuthToken(token: string): string {
+    return createHash('sha256').update(token).digest('hex')
+}
 
 class TokenRevocationService {
     private redis: Redis | null = null
     private fallbackSet: Set<string> = new Set()
-    private fallbackUserSet: Set<string> = new Set()
+    private fallbackUserRevokedBefore: Map<string, number> = new Map()
     private useRedis = false
     private initialized = false
     /** Single in-flight init promise shared by all concurrent callers. */
@@ -88,29 +93,52 @@ class TokenRevocationService {
         return this.fallbackSet.has(tokenHash)
     }
 
-    async revokeAllForUser(userAddress: string): Promise<void> {
+    /**
+     * Revokes all access tokens for a user issued at or before the cutoff.
+     * Existing JWTs remain stateless; route/WS boundaries must consult this check.
+     */
+    async revokeAllForUser(userAddress: string, revokedBeforeSec = Math.floor(Date.now() / 1000)): Promise<void> {
         await this.ensureInit()
         if (this.useRedis && this.redis) {
-            const key = `${REVOKED_USER_PREFIX}${userAddress}`
-            await this.redis.set(key, 'all', 'EX', REVOKED_USER_TTL_SEC)
+            const key = `${REVOKED_USER_BEFORE_PREFIX}${userAddress}`
+            await this.redis.set(key, String(revokedBeforeSec), 'EX', REVOKED_USER_TTL_SEC)
                 .catch((err) => logger.error('[TOKEN_REVOCATION] Failed to revoke user', { error: err.message }))
         } else {
-            this.fallbackUserSet.add(userAddress)
+            this.fallbackUserRevokedBefore.set(userAddress, revokedBeforeSec)
         }
-        logger.warn('[TOKEN_REVOCATION] All sessions revoked for user', { userAddress })
+        logger.warn('[TOKEN_REVOCATION] All sessions revoked for user', { userAddress, revokedBeforeSec })
     }
 
-    async isUserRevoked(userAddress: string): Promise<boolean> {
+    async isUserRevoked(userAddress: string, tokenIssuedAtSec?: number): Promise<boolean> {
         await this.ensureInit()
+        let cutoff: number | undefined
         if (this.useRedis && this.redis) {
             try {
-                const exists = await this.redis.exists(`${REVOKED_USER_PREFIX}${userAddress}`)
-                return exists === 1
+                const value = await this.redis.get(`${REVOKED_USER_BEFORE_PREFIX}${userAddress}`)
+                if (value != null) {
+                    const parsed = Number(value)
+                    if (Number.isFinite(parsed)) cutoff = parsed
+                    else return true
+                }
             } catch {
-                return this.fallbackUserSet.has(userAddress)
+                cutoff = this.fallbackUserRevokedBefore.get(userAddress)
             }
+        } else {
+            cutoff = this.fallbackUserRevokedBefore.get(userAddress)
         }
-        return this.fallbackUserSet.has(userAddress)
+
+        if (cutoff === undefined) return false
+        if (typeof tokenIssuedAtSec !== 'number') return true
+        return tokenIssuedAtSec <= cutoff
+    }
+
+    async isAccessTokenRevoked(token: string, userAddress: string, tokenIssuedAtSec?: number): Promise<boolean> {
+        const tokenHash = hashAuthToken(token)
+        const [tokenRevoked, userRevoked] = await Promise.all([
+            this.isRevoked(tokenHash),
+            this.isUserRevoked(userAddress, tokenIssuedAtSec),
+        ])
+        return tokenRevoked || userRevoked
     }
 
     async deinit(): Promise<void> {
@@ -124,7 +152,7 @@ class TokenRevocationService {
 
     _resetForTest(): void {
         this.fallbackSet.clear()
-        this.fallbackUserSet.clear()
+        this.fallbackUserRevokedBefore.clear()
         this.initialized = false
         this.initPromise = null
         this.useRedis = false
