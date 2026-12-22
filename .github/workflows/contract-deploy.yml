@@ -101,7 +101,6 @@ jobs:
       STELLAR_NETWORK: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'mainnet' && 'mainnet' || 'testnet' }}
       SOROBAN_RPC_URL: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'mainnet' && 'https://soroban-mainnet.stellar.org' || 'https://soroban-testnet.stellar.org' }}
       SOROBAN_NETWORK_PASSPHRASE: ${{ github.event_name == 'workflow_dispatch' && inputs.environment == 'mainnet' && 'Public Global Stellar Network ; September 2015' || 'Test SDF Network ; September 2015' }}
-      CONTRACT_ENV_FILE: ${{ runner.temp }}/contract-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event_name == 'pull_request' && 'staging') || 'testnet' }}.env
 
     steps:
       - uses: actions/checkout@v4
@@ -212,9 +211,13 @@ jobs:
           fi
 
       - name: Deploy contract
+        env:
+          CONTRACT_ENV_FILE: ${{ runner.temp }}/contract-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event_name == 'pull_request' && 'staging') || 'testnet' }}.env
         run: bash deployment/contract-deploy.sh
 
       - name: Export deployment metadata
+        env:
+          CONTRACT_ENV_FILE: ${{ runner.temp }}/contract-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event_name == 'pull_request' && 'staging') || 'testnet' }}.env
         run: cat "$CONTRACT_ENV_FILE" >> "$GITHUB_ENV"
 
       - name: Summarize deployment
@@ -232,5 +235,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: contract-deploy-${{ env.DEPLOYMENT_ENVIRONMENT }}
-          path: ${{ env.CONTRACT_ENV_FILE }}
+          path: ${{ runner.temp }}/contract-deploy-${{ github.event_name == 'workflow_dispatch' && inputs.environment || (github.event_name == 'pull_request' && 'staging') || 'testnet' }}.env
           if-no-files-found: error
