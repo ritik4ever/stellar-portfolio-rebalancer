@@ -153,6 +153,12 @@ test('backend Docker health distinguishes startup delay from blocked readiness',
   assert.match(backendService, /start_period: 30s/);
 });
 
+test('backend host port is loopback-only so clients cannot spoof trusted proxy IPs', () => {
+  const backendService = sliceComposeService(readComposeNormalized(), 'backend');
+  assert.match(backendService, /ports:\s*\n\s+- "127\.0\.0\.1:3001:3001"/);
+  assert.doesNotMatch(backendService, /- "3001:3001"/);
+});
+
 test('clean checkout: default and stateful Docker Compose services define health checks and unless-stopped restart policy', () => {
   const compose = readComposeNormalized();
 

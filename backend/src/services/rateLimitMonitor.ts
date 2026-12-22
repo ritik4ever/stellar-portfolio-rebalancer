@@ -449,7 +449,7 @@ export class RateLimitMonitor {
             })
         }
 
-        if (ipThrottleCount >= CRITICAL_THRESHOLD) {
+        if (ipThrottleCount === CRITICAL_THRESHOLD) {
             logger.error('[RATE-LIMIT-MONITOR] Critical IP abuse detected', {
                 ip,
                 throttleCount: ipThrottleCount,
@@ -459,7 +459,7 @@ export class RateLimitMonitor {
             })
         }
 
-        if (userAddress && userThrottleCount >= CRITICAL_THRESHOLD) {
+        if (userAddress && userThrottleCount === CRITICAL_THRESHOLD) {
             logger.error('[RATE-LIMIT-MONITOR] Critical user abuse detected', {
                 userAddress,
                 throttleCount: userThrottleCount,

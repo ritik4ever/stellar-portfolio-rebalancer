@@ -214,10 +214,11 @@ describe('rateLimitMonitor', () => {
         it('fires critical alert at CRITICAL_THRESHOLD (100) for IP', () => {
             vi.clearAllMocks()
             const req = makeReq({ ip: '255.255.255.255' })
-            for (let i = 0; i < 100; i++) {
+            for (let i = 0; i < 101; i++) {
                 rateLimitMonitor.recordThrottle(req, 'api')
             }
 
+            expect(logger.error).toHaveBeenCalledTimes(1)
             expect(logger.error).toHaveBeenCalledWith(
                 '[RATE-LIMIT-MONITOR] Critical IP abuse detected',
                 expect.objectContaining({
