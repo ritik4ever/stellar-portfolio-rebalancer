@@ -22,9 +22,7 @@ viewport, wraps its text, and keeps the status label and **Retry** button visibl
 
 The banner tests cover provider-level execution events: a newer confirmed
 rebalance execution update survives reconnect recovery, and a stale event from
-the old connection does not overwrite it. A Playwright check at 320 px and 200%
-text zoom verifies that the banner and **Retry** stay inside the viewport and
-that **Retry** can be clicked.
+the old connection does not overwrite it.
 
 | **UI state**       | React `useState`     | Component          | Until unmount      | User interaction       |
 
