@@ -180,6 +180,9 @@ export async function logout(
   if (refreshToken) {
     const row = await findRefreshToken(refreshToken);
     if (row) {
+      if (address && row.user_address !== address) {
+        return false;
+      }
       await deleteRefreshTokenById(row.id).catch(() => {});
       recordAuthAuditEvent({
         action: "revocation",

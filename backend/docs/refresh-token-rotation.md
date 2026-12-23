@@ -33,6 +33,20 @@ The rotations index is authoritative and works without Redis. The Redis-backed
 revocation list is still consulted as a fallback so tokens revoked by other paths
 (logout-all) keep their existing behaviour.
 
+## Authority and Concurrency Guarantees
+
+- **Bound account and claim validation**: Before rotating, `refreshTokens` verifies
+  the JWT signature and checks that `sub` matches the stored token owner, `jti`
+  matches the stored token id (when present), `fid` matches the stored family id
+  (when present), and the family belongs to the same account.
+- **Single-use atomic claim**: The presented token is deleted before a replacement
+  is issued. If two refreshes arrive concurrently with the same token, only the
+  winner rotates and issues a new token; the losing request is rejected with no
+  duplicate token issuance or audit effects.
+- **Verified revocation fallback**: In reuse detection, subjects are only trusted
+  from signature-verified refresh tokens (or the authoritative family record), so
+  forged or malformed tokens cannot revoke another account's sessions.
+
 ## Storage
 
 | Table | Purpose |
