@@ -2,6 +2,7 @@ import type { BulkImportValidationError } from '../services/portfolioImportServi
 
 export function failValidation(res: any, err: BulkImportValidationError) {
   return res.status(400).json({
+    success: false,
     error: 'VALIDATION_ERROR',
     message: err.message,
     code: err.code,
@@ -9,6 +10,7 @@ export function failValidation(res: any, err: BulkImportValidationError) {
     meta: {
       totalRows: err.totalRows,
       validRows: err.validRows,
+      ...(err.truncatedErrors ? { truncatedErrors: err.truncatedErrors } : {}),
     },
   })
 }
