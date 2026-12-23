@@ -147,6 +147,24 @@ describe('assets routes integration', () => {
         expect(res.body.success).toBe(true)
     })
 
+    it('returns canonical code and issuer identity from the reconciliation boundary', async () => {
+        const res = await request(app).get('/api/v1/assets/reconciliation?code=xlm').expect(200)
+        expect(res.body.success).toBe(true)
+        expect(res.body.data.code).toBe('XLM')
+        expect(res.body.data.issuer).toBeNull()
+        expect(res.body.data.ambiguous).toBe(false)
+        expect(Array.isArray(res.body.data.matches)).toBe(true)
+        expect(res.body.data.asset.symbol).toBe('XLM')
+
+        const badIssuer = await request(app)
+            .get('/api/v1/assets/reconciliation?code=USDC&issuer=not-an-issuer')
+            .expect(400)
+        expect(badIssuer.body.error.code).toBe('VALIDATION_ERROR')
+
+        const missingCode = await request(app).get('/api/v1/assets/reconciliation').expect(400)
+        expect(missingCode.body.error.code).toBe('VALIDATION_ERROR')
+    })
+
     describe('Freshness & Quarantine Features', () => {
         it('returns freshness metadata fields in asset payload', async () => {
             const res = await request(app).get('/api/v1/assets?code=XLM').expect(200)

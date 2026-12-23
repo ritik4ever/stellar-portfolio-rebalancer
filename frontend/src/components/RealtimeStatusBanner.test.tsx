@@ -8,42 +8,136 @@ vi.mock("../context/RealtimeConnectionContext", () => ({
   useRealtimeConnection: mockUseRealtimeConnection,
 }));
 
+const baseConnection = {
+  reconnect: vi.fn(),
+  reconnectInfo: null,
+  report: null,
+  readinessLoading: false,
+  readinessError: null,
+};
+
+function connection(overrides: Record<string, unknown> = {}) {
+  return { ...baseConnection, state: "connected", ...overrides };
+}
+
 describe("RealtimeStatusBanner", () => {
   beforeEach(() => {
     cleanup();
-    mockUseRealtimeConnection.mockReturnValue({
-      state: "connected",
-      reconnect: vi.fn(),
-      reconnectInfo: null,
-      report: null,
-      readinessLoading: false,
-      readinessError: null,
-    });
+    mockUseRealtimeConnection.mockReturnValue(connection());
   });
 
   it("does not render warning bar when connected (shows live badge)", () => {
-    mockUseRealtimeConnection.mockReturnValue({
-      state: "connected",
-      reconnect: vi.fn(),
-      reconnectInfo: null,
-      report: null,
-      readinessLoading: false,
-      readinessError: null,
-    });
+    mockUseRealtimeConnection.mockReturnValue(connection());
     render(<RealtimeStatusBanner />);
     expect(screen.getByText(/live updates/i)).toBeInTheDocument();
   });
 
   it("shows reconnecting state", () => {
-    mockUseRealtimeConnection.mockReturnValue({
-      state: "reconnecting",
-      reconnect: vi.fn(),
-      reconnectInfo: null,
-      report: null,
-      readinessLoading: false,
-      readinessError: null,
-    });
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "reconnecting",
+        reconnectInfo: { attempt: 1, maxAttempts: 5, nextRetryMs: 2000 },
+      }),
+    );
     render(<RealtimeStatusBanner />);
     expect(screen.getByText(/reconnecting/i)).toBeInTheDocument();
+  });
+});
+
+describe("RealtimeStatusBanner – reconnect and status recovery (SPR-2026-350)", () => {
+  beforeEach(() => {
+    cleanup();
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "reconnecting",
+        reconnectInfo: { attempt: 2, maxAttempts: 5, nextRetryMs: 4000 },
+      }),
+    );
+  });
+
+  it("keeps the latest confirmed connection state after an out-of-order status event", () => {
+    const { rerender } = render(<RealtimeStatusBanner />);
+    expect(screen.getByText(/reconnecting/i)).toBeInTheDocument();
+
+    // The latest confirmed status wins even when stale reconnect info arrives with it.
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "connected",
+        reconnectInfo: { attempt: 1, maxAttempts: 5, nextRetryMs: 1000 },
+      }),
+    );
+    rerender(<RealtimeStatusBanner />);
+    expect(screen.getByText(/live updates/i)).toBeInTheDocument();
+    expect(screen.queryByText(/reconnecting/i)).toBeNull();
+  });
+
+  it("recovers to the live badge after a reconnect during an active rebalance", () => {
+    const { rerender } = render(<RealtimeStatusBanner />);
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+
+    mockUseRealtimeConnection.mockReturnValue(connection({ state: "connected" }));
+    rerender(<RealtimeStatusBanner />);
+    expect(screen.getByRole("status")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("does not trigger duplicate resend/reconnect actions on repeated retry clicks", () => {
+    const reconnect = vi.fn();
+    mockUseRealtimeConnection.mockReturnValue(connection({ state: "disconnected", reconnect }));
+    const { rerender } = render(<RealtimeStatusBanner />);
+
+    const retry = screen.getByRole("button", { name: /retry/i });
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(retry).toBeDisabled();
+
+    mockUseRealtimeConnection.mockReturnValue(connection({ state: "connected", reconnect }));
+    rerender(<RealtimeStatusBanner />);
+    expect(screen.getByText(/live updates/i)).toBeInTheDocument();
+  });
+});
+
+describe("RealtimeStatusBanner – small screens and 200% text zoom (SPR-2026-349)", () => {
+  const originalFontSize = document.documentElement.style.fontSize;
+
+  afterEach(() => {
+    document.documentElement.style.fontSize = originalFontSize;
+    cleanup();
+  });
+
+  it("keeps the status label and retry control visible without clipping at 320px", () => {
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "reconnecting",
+        reconnectInfo: { attempt: 3, maxAttempts: 5, nextRetryMs: 4000 },
+      }),
+    );
+    render(<RealtimeStatusBanner />);
+
+    const alert = screen.getByRole("alert");
+    expect(alert.className).toMatch(/max-w-\[calc\(100vw-1\.5rem\)\]/);
+    expect(alert.className).toMatch(/left-3/);
+    expect(screen.getByText(/reconnecting/i).className).toMatch(/break-words/);
+    expect(screen.getByText(/reconnecting/i).className).toMatch(/min-w-0/);
+    expect(screen.getByRole("button", { name: /retry/i })).toBeInTheDocument();
+  });
+
+  it("keeps controls operable at 200% text zoom", () => {
+    document.documentElement.style.fontSize = "32px";
+    const reconnect = vi.fn();
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "disconnected",
+        reconnectInfo: { attempt: 1, maxAttempts: 5, nextRetryMs: 2000 },
+        reconnect,
+      }),
+    );
+    render(<RealtimeStatusBanner />);
+
+    const retry = screen.getByRole("button", { name: /retry/i });
+    fireEvent.click(retry);
+    expect(reconnect).toHaveBeenCalledOnce();
+    expect(screen.getByText(/live updates disconnected/i)).toBeInTheDocument();
   });
 });

@@ -9,6 +9,16 @@ This guide explains where server state, local state, and realtime state live in 
 | **Server state**   | TanStack Query cache | Backend API        | Stale after 30-60s | Manual or auto-refetch |
 | **Local state**    | React `useState`     | Component          | Until unmount      | Manual update          |
 | **Realtime state** | WebSocket listeners  | Backend + frontend | Live updates       | Event-driven           |
+
+## Realtime status banner
+
+The status banner uses the latest confirmed connection state from the WebSocket
+context. When the connection drops during an active rebalance, it shows the
+reconnect attempt, keeps the **Retry** control operable, and ignores repeated
+clicks until the connection state changes so a reconnect is not sent twice.
+On narrow screens (320 px) and at 200% text zoom the banner stays inside the
+viewport, wraps its text, and keeps the status label and **Retry** button visible.
+
 | **UI state**       | React `useState`     | Component          | Until unmount      | User interaction       |
 
 ---

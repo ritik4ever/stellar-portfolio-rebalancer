@@ -2,7 +2,9 @@ import { databaseService } from './databaseService.js'
 import { issuerMetadataService } from './issuerMetadataService.js'
 import {
     AssetRegistryConflictError,
-    parseAssetCreatePayload
+    parseAssetCreatePayload,
+    parseCanonicalAssetCode,
+    parseCanonicalIssuerIdentity
 } from './assetRegistryValidation.js'
 import { logger } from '../utils/logger.js'
 import { getFeatureFlags } from '../config/featureFlags.js'
@@ -57,6 +59,29 @@ export class AssetVerificationError extends Error {
         super(message)
         this.name = 'AssetVerificationError'
     }
+}
+
+export interface AssetReconciliationMatch {
+    code: string
+    issuer: string | null
+    asset: AssetRecord
+}
+
+export interface AssetReconciliationResult {
+    code: string
+    issuer: string | null
+    ambiguous: boolean
+    matches: AssetReconciliationMatch[]
+    asset: AssetRecord | null
+}
+
+function canonicalIdentity(value: string | undefined): string | null {
+    const trimmed = value?.trim().toUpperCase()
+    return trimmed ? trimmed : null
+}
+
+function describeAssetIssuer(asset: { issuerAccount?: string; contractAddress?: string }): string | null {
+    return canonicalIdentity(asset.issuerAccount) ?? canonicalIdentity(asset.contractAddress)
 }
 
 
@@ -169,6 +194,46 @@ export const assetRegistryService = {
         return this.checkAndApplyAutoQuarantine(asset)
     },
 
+    /**
+     * Resolve an asset code at the registry boundary. Stellar asset codes are
+     * not globally unique, so a code may be shared by multiple issuers. The
+     * response keeps the canonical code and each issuer identity, and is sorted
+     * by issuer so callers receive a stable result.
+     */
+    reconcileAssetCode(codeInput: unknown, issuerInput?: unknown): AssetReconciliationResult {
+        const code = parseCanonicalAssetCode(codeInput)
+        const issuer = parseCanonicalIssuerIdentity(issuerInput) ?? null
+
+        const matches: AssetReconciliationMatch[] = databaseService
+            .listAssets(false)
+            .filter(asset => asset.symbol.trim().toUpperCase() === code)
+            .map(asset => {
+                const record = this.checkAndApplyAutoQuarantine(asset)
+                return {
+                    code,
+                    issuer: describeAssetIssuer(record),
+                    asset: record
+                }
+            })
+
+        const distinctIssuers = new Set(matches.map(match => match.issuer ?? ''))
+        const filtered = issuer
+            ? matches.filter(match => match.issuer === issuer)
+            : matches
+        filtered.sort((a, b) =>
+            (a.issuer ?? '').localeCompare(b.issuer ?? '') ||
+            a.asset.symbol.localeCompare(b.asset.symbol)
+        )
+
+        return {
+            code,
+            issuer,
+            ambiguous: distinctIssuers.size > 1,
+            matches: filtered,
+            asset: filtered.length === 1 ? filtered[0].asset : null
+        }
+    },
+
     getSymbols(enabledOnly: boolean = true): string[] {
         return this.list(enabledOnly).map(a => a.symbol)
     },
@@ -192,7 +257,15 @@ export const assetRegistryService = {
         } = {}
     ): Promise<void> {
         const parsed = parseAssetCreatePayload(symbol, name, options)
-        if (databaseService.getAssetBySymbol(parsed.symbol)) {
+        const existing = databaseService.getAssetBySymbol(parsed.symbol)
+        if (existing) {
+            const existingIssuer = describeAssetIssuer(existing)
+            const requestedIssuer = describeAssetIssuer(parsed)
+            if (existingIssuer && requestedIssuer && existingIssuer !== requestedIssuer) {
+                throw new AssetRegistryConflictError(
+                    `Asset code ${parsed.symbol} is already registered to issuer ${existingIssuer}; cannot register it to issuer ${requestedIssuer}`
+                )
+            }
             throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
         }
         const flags = getFeatureFlags()
@@ -219,7 +292,15 @@ export const assetRegistryService = {
         } = {}
     ): Promise<AssetRecord> {
         const parsed = parseAssetCreatePayload(symbol, name, options)
-        if (databaseService.getAssetBySymbol(parsed.symbol)) {
+        const existing = databaseService.getAssetBySymbol(parsed.symbol)
+        if (existing) {
+            const existingIssuer = describeAssetIssuer(existing)
+            const requestedIssuer = describeAssetIssuer(parsed)
+            if (existingIssuer && requestedIssuer && existingIssuer !== requestedIssuer) {
+                throw new AssetRegistryConflictError(
+                    `Asset code ${parsed.symbol} is already registered to issuer ${existingIssuer}; cannot register it to issuer ${requestedIssuer}`
+                )
+            }
             throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
         }
 

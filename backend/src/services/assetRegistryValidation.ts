@@ -99,6 +99,35 @@ export function parseAssetCreatePayload(
     }
 }
 
+export function parseCanonicalAssetCode(value: unknown): string {
+    if (typeof value !== 'string') {
+        throw new AssetRegistryValidationError('asset code is required')
+    }
+    const code = value.trim().toUpperCase()
+    if (!SYMBOL_PATTERN.test(code)) {
+        throw new AssetRegistryValidationError(
+            'asset code must be 1-12 characters using uppercase A-Z and digits only'
+        )
+    }
+    return code
+}
+
+export function parseCanonicalIssuerIdentity(value: unknown): string | undefined {
+    if (value === undefined || value === null) return undefined
+    if (typeof value !== 'string') {
+        throw new AssetRegistryValidationError('issuer identity must be a string when provided')
+    }
+    const trimmed = value.trim()
+    if (!trimmed) return undefined
+    const normalized = trimmed.toUpperCase()
+    if (!StrKey.isValidEd25519PublicKey(normalized) && !StrKey.isValidContract(normalized)) {
+        throw new AssetRegistryValidationError(
+            'issuer identity must be a valid Stellar account (G...) or contract (C...) address'
+        )
+    }
+    return normalized
+}
+
 export function isSqliteAssetPrimaryKeyConflict(err: unknown): boolean {
     return (
         typeof err === 'object' &&
