@@ -9,7 +9,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 const OWNER = 'GB7BQ5WE2ZQZ5WJH6EHJ5F6KPRKPTZ5YKJQ5ZQZQZQZQZQZQZQZQZQZQZ'
 
 const shareState: { share: unknown } = { share: undefined }
-const portfolioState: { portfolio: unknown } = { portfolio: undefined }
+const portfolioState: { portfolio: unknown; beforeReturn?: () => Promise<void> } = { portfolio: undefined }
 
 async function loadPublicShare(): Promise<typeof import('../services/publicShare.js')> {
     vi.resetModules()
@@ -20,7 +20,11 @@ async function loadPublicShare(): Promise<typeof import('../services/publicShare
     }))
     vi.doMock('../services/portfolioStorage.js', () => ({
         portfolioStorage: {
-            getPortfolio: async (id: string) => (id === 'missing-portfolio' ? null : portfolioState.portfolio),
+            getPortfolio: async (id: string) => {
+                if (id === 'missing-portfolio') return null
+                await portfolioState.beforeReturn?.()
+                return portfolioState.portfolio
+            },
         },
     }))
     return import('../services/publicShare.js')
@@ -59,6 +63,7 @@ describe('getPublicShareView', () => {
             lastRebalance: '2024-06-15T00:00:00Z',
             createdAt: '2024-01-10T00:00:00Z',
         }
+        portfolioState.beforeReturn = undefined
     })
 
     it('returns the portfolio snapshot with a masked owner', async () => {
@@ -84,6 +89,29 @@ describe('getPublicShareView', () => {
         shareState.share = { ...(shareState.share as object), active: false }
         const { getPublicShareView } = await loadPublicShare()
         expect(await getPublicShareView('abc123')).toEqual({ status: 'revoked' })
+    })
+
+    it('does not return a snapshot when the share is revoked during portfolio loading', async () => {
+        let resumePortfolioLoad!: () => void
+        let signalPortfolioLoadStarted!: () => void
+        const portfolioLoadStarted = new Promise<void>((resolve) => {
+            signalPortfolioLoadStarted = resolve
+        })
+        const portfolioLoadGate = new Promise<void>((resolve) => {
+            resumePortfolioLoad = resolve
+        })
+        portfolioState.beforeReturn = async () => {
+            signalPortfolioLoadStarted()
+            await portfolioLoadGate
+        }
+
+        const { getPublicShareView } = await loadPublicShare()
+        const pendingLookup = getPublicShareView('abc123')
+        await portfolioLoadStarted
+        shareState.share = { ...(shareState.share as object), active: false }
+        resumePortfolioLoad()
+
+        expect(await pendingLookup).toEqual({ status: 'revoked' })
     })
 
     it('reports not found when the shared portfolio disappeared', async () => {

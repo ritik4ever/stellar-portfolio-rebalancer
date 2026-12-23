@@ -40,6 +40,14 @@ At runtime, `swagger-ui-express` imports `spec.ts` directly, so the live `/api-d
    npm run api:validate
    ```
 
+## Public Portfolio Share Validity
+
+Public share hashes remain valid until revoked. Share lookups check that the
+hash is active both before and after the asynchronous portfolio read, so a link
+revoked while its snapshot is loading is returned as `410 Gone`, not as a
+stale public snapshot. This check is read-only and does not retry or create
+portfolio, share, or transfer records.
+
 ## Pagination Contract (Portfolio API)
 
 The Portfolio API uses cursor-based pagination. The following behavior is part of the public contract and is covered by focused tests in `backend/src/test/portfolio.pagination.test.ts`:
