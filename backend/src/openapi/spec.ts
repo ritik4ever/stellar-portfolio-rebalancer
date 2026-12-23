@@ -890,17 +890,86 @@ const spec: Record<string, any> = {
                 },
             },
         },
-        '/api/portfolio/{id}/rebalance/dry-run': {
+        '/api/v1/portfolio/import': {
             post: {
                 tags: ['Portfolio'],
-                summary: 'Dry-run rebalance',
-                description: 'Preview likely rebalance outcome (estimated trades, skipped assets, guardrails) without executing trades or writing rebalance history.',
-                parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }],
+                summary: 'Bulk import portfolio allocations',
+                description:
+                    'Imports JSON or CSV target allocations atomically. Returns accepted allocations with a redacted correlationId on 201, or row-level validation errors on 400.',
+                requestBody: {
+                    required: true,
+                    content: {
+                        'application/json': {
+                            schema: {
+                                type: 'object',
+                                required: ['userAddress', 'allocations'],
+                                properties: {
+                                    userAddress: { type: 'string', example: 'GTESTIMPORT123456789ABCDEF' },
+                                    allocations: {
+                                        oneOf: [
+                                            {
+                                                type: 'array',
+                                                items: {
+                                                    type: 'object',
+                                                    required: ['asset', 'allocation_pct'],
+                                                    properties: {
+                                                        asset: { type: 'string', example: 'XLM' },
+                                                        allocation_pct: { type: 'number', example: 60 },
+                                                    },
+                                                },
+                                            },
+                                            { type: 'object', additionalProperties: { type: 'number' } },
+                                        ],
+                                    },
+                                    threshold: { type: 'number', default: 5 },
+                                    slippageTolerance: { type: 'number', default: 1 },
+                                    strategy: { type: 'string', default: 'threshold' },
+                                },
+                            },
+                        },
+                        'text/csv': {
+                            schema: { type: 'string', example: 'asset,allocation_pct\nXLM,60\nUSDC,40\n' },
+                        },
+                    },
+                },
                 responses: {
-                    '200': { description: 'Dry-run preview', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiEnvelope' } } } },
-                    '400': { description: 'Validation error', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
-                    '404': { description: 'Portfolio not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
-                    '500': { description: 'Internal error', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                    '201': {
+                        description: 'Portfolio imported',
+                        content: {
+                            'application/json': {
+                                schema: {
+                                    type: 'object',
+                                    properties: {
+                                        success: { type: 'boolean', example: true },
+                                        data: {
+                                            type: 'object',
+                                            properties: {
+                                                portfolioId: { type: 'string' },
+                                                status: { type: 'string', example: 'created' },
+                                                correlationId: { type: 'string', example: 'corr-ok-100' },
+                                                acceptedAllocations: {
+                                                    type: 'object',
+                                                    additionalProperties: { type: 'number' },
+                                                },
+                                            },
+                                        },
+                                    },
+                                },
+                            },
+                        },
+                    },
+                    '400': {
+                        description: 'Validation error',
+                        content: {
+                            'application/json': {
+                                schema: { $ref: '#/components/schemas/BulkImportValidationError' },
+                            },
+                        },
+                    },
+                    '500': {
+                        description: 'Internal error',
+                        content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } },
+                    },
                 },
             },
         },
@@ -1874,6 +1943,38 @@ const spec: Record<string, any> = {
                     data: { nullable: true, example: null },
                     error: { $ref: '#/components/schemas/ApiErrorBody' },
                     timestamp: { type: 'string', format: 'date-time' },
+                },
+            },
+            BulkImportRowError: {
+                type: 'object',
+                required: ['row', 'field', 'message'],
+                properties: {
+                    row: { type: 'integer', example: 52 },
+                    field: { type: 'string', example: 'asset' },
+                    message: { type: 'string', example: 'Asset is required' },
+                },
+            },
+            BulkImportValidationError: {
+                type: 'object',
+                required: ['error', 'code', 'message', 'correlationId', 'errors', 'meta'],
+                properties: {
+                    error: { type: 'string', example: 'VALIDATION_ERROR' },
+                    code: { type: 'string', example: 'VALIDATION_ERROR' },
+                    message: { type: 'string', example: 'Bulk import validation failed' },
+                    correlationId: { type: 'string', example: 'corr-redacted' },
+                    errors: {
+                        type: 'array',
+                        items: { $ref: '#/components/schemas/BulkImportRowError' },
+                    },
+                    meta: {
+                        type: 'object',
+                        required: ['totalRows', 'validRows'],
+                        properties: {
+                            totalRows: { type: 'integer', example: 120 },
+                            validRows: { type: 'integer', example: 119 },
+                            truncatedErrors: { type: 'integer', example: 20 },
+                        },
+                    },
                 },
             },
             PublicStatusCheck: {

@@ -52,6 +52,14 @@ The Portfolio API uses cursor-based pagination. The following behavior is part o
 
 These edge cases are exercised with isolated DB and RPC doubles so the coverage is deterministic and independent of external services.
 
+## Portfolio Import Validation & Diagnostics
+
+`POST /api/v1/portfolio/import` accepts JSON or CSV allocations and validates them before creating a portfolio:
+
+- **Atomic acceptance:** `201` responses include `portfolioId`, `acceptedAllocations`, and a redacted `correlationId`.
+- **Row-level diagnostics:** `400` responses return `errors` (`row`, `field`, `message`), `meta.totalRows`, `meta.validRows`, and optional `meta.truncatedErrors` when capped.
+- **Credential-safe correlation IDs:** Inbound correlation IDs matching secret/token patterns are replaced with `corr-redacted` in responses and logs.
+
 ## CI Validation
 
 The `api:validate` script (`backend/scripts/validate-api-docs.ts`) checks that `backend/openapi.json` is in sync with `backend/src/openapi/spec.ts`. If you update `spec.ts` without re-exporting, the CI check will fail with:
