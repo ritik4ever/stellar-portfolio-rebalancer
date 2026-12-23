@@ -7,8 +7,10 @@ import {
   fetchIssuerMetadataWithStatus,
   getMetadataWithStatus,
   forceRefreshMetadata,
-  warmIssuerMetadataCache
+  warmIssuerMetadataCache,
+  IssuerMetadataValidationError
 } from '../services/issuerMetadataService.js'
+import { logger } from '../utils/logger.js'
 
 describe('IssuerMetadataService', () => {
   beforeEach(() => {
@@ -238,5 +240,108 @@ describe('IssuerMetadataService', () => {
     const status = await getMetadataWithStatus(issuerAccount)
     expect(status?.source).toBe('cache')
     expect(resolveSpy).toHaveBeenCalledTimes(1)
+  })
+
+  describe('authority and metadata validation (SPR-2026-358)', () => {
+    const validIssuer = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+
+    it('rejects malformed or secret-key issuer accounts before calling Horizon', async () => {
+      const loadAccountSpy = vi.spyOn(Horizon.Server.prototype, 'loadAccount')
+      const fakeSecret = 'S' + 'A'.repeat(55)
+
+      await expect(forceRefreshMetadata('not-a-stellar-key')).rejects.toBeInstanceOf(IssuerMetadataValidationError)
+      await expect(forceRefreshMetadata(fakeSecret)).rejects.toBeInstanceOf(IssuerMetadataValidationError)
+      expect(await getMetadata('invalid')).toBeUndefined()
+      expect(await getMetadataWithStatus(fakeSecret)).toBeUndefined()
+      expect(loadAccountSpy).not.toHaveBeenCalled()
+    })
+
+    it('rejects unsafe or malformed home domains before resolving stellar.toml', async () => {
+      const resolveSpy = vi.spyOn(StellarToml.Resolver, 'resolve')
+
+      for (const badDomain of [
+        '',
+        'http://example.org',
+        'https://example.org/path',
+        'user:pass@example.org',
+        'localhost',
+        '127.0.0.1',
+        'example.org:8080',
+      ]) {
+        await expect(fetchIssuerMetadata(badDomain)).rejects.toBeInstanceOf(IssuerMetadataValidationError)
+      }
+      expect(resolveSpy).not.toHaveBeenCalled()
+    })
+
+    it('preserves valid cached metadata when refresh returns incomplete metadata', async () => {
+      const resolveSpy = vi
+        .spyOn(StellarToml.Resolver, 'resolve')
+        .mockResolvedValueOnce({ ORG_NAME: 'Valid Org', ORG_URL: 'https://valid-org.example' })
+        .mockResolvedValueOnce({ ORG_DESCRIPTION: 'missing org name' } as any)
+
+      const domain = 'incomplete-refresh.example'
+      const initial = await fetchIssuerMetadataWithStatus(domain)
+      expect(initial.source).toBe('network')
+      expect(initial.data.org_name).toBe('Valid Org')
+
+      const refreshed = await fetchIssuerMetadataWithStatus(domain, { forceRefresh: true })
+      expect(resolveSpy).toHaveBeenCalledTimes(2)
+      expect(refreshed.source).toBe('stale')
+      expect(refreshed.stale).toBe(true)
+      expect(refreshed.data.org_name).toBe('Valid Org')
+      expect(getCachedMetadata(domain)?.org_name).toBe('Valid Org')
+    })
+
+    it('throws IssuerMetadataValidationError when uncached source returns incomplete metadata', async () => {
+      vi.spyOn(StellarToml.Resolver, 'resolve').mockResolvedValueOnce({} as any)
+
+      await expect(fetchIssuerMetadata('empty-toml.example')).rejects.toBeInstanceOf(IssuerMetadataValidationError)
+      expect(getCachedMetadata('empty-toml.example')).toBeUndefined()
+    })
+
+    it('strips non-http(s) URLs from org_url and org_logo', async () => {
+      vi.spyOn(StellarToml.Resolver, 'resolve').mockResolvedValueOnce({
+        ORG_NAME: 'Safe URL Org',
+        ORG_URL: 'javascript:alert(1)',
+        ORG_LOGO: 'data:image/svg+xml,<svg/>',
+      })
+
+      const metadata = await fetchIssuerMetadata('safe-urls.example')
+      expect(metadata).toEqual({
+        org_name: 'Safe URL Org',
+        org_url: undefined,
+        org_logo: undefined,
+        org_description: undefined,
+        version: undefined,
+      })
+    })
+
+    it('detects home_domain change after caching without mutating the old domain entry', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn')
+      vi.spyOn(Horizon.Server.prototype, 'loadAccount')
+        .mockResolvedValueOnce({ home_domain: 'old-domain.example' } as any)
+        .mockResolvedValueOnce({ home_domain: 'new-domain.example' } as any)
+
+      vi.spyOn(StellarToml.Resolver, 'resolve')
+        .mockResolvedValueOnce({ ORG_NAME: 'Old Domain Org' })
+        .mockResolvedValueOnce({ ORG_NAME: 'New Domain Org' })
+
+      const first = await forceRefreshMetadata(validIssuer)
+      expect(first.data.org_name).toBe('Old Domain Org')
+
+      const second = await forceRefreshMetadata(validIssuer)
+      expect(second.data.org_name).toBe('New Domain Org')
+      // Old domain cache remains isolated and unmodified.
+      expect(getCachedMetadata('old-domain.example')?.org_name).toBe('Old Domain Org')
+      expect(getCachedMetadata('new-domain.example')?.org_name).toBe('New Domain Org')
+      expect(warnSpy).toHaveBeenCalledWith(
+        '[IssuerMetadata] Issuer home_domain changed after caching; resolving new domain',
+        expect.objectContaining({
+          issuerAccount: validIssuer,
+          previousDomain: 'old-domain.example',
+          nextDomain: 'new-domain.example',
+        })
+      )
+    })
   })
 })

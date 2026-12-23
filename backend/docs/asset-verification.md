@@ -17,6 +17,16 @@ the workflow report `verified`, preserving existing behaviour.
 
 Only `pending` assets can be decided on; a second decision returns 409.
 
+## Issuer metadata refresh trust boundaries
+
+Metadata lookup and admin refresh (`GET /api/admin/issuer-metadata/:issuer`, `POST /api/admin/issuer-metadata/:issuer/refresh`) enforce:
+
+- **Valid Stellar issuer public key:** malformed keys and secret keys (`S...`) are rejected with `400 VALIDATION_ERROR` (`IssuerMetadataValidationError`) before querying Horizon.
+- **Validated `home_domain`:** only normalized fully qualified hostnames are resolved via `stellar.toml` (schemes, paths, ports, credentials, and loopback/IP literals are rejected).
+- **Incomplete or malformed metadata protection:** responses missing a non-empty `ORG_NAME` never overwrite a valid cached entry (the prior entry is served flagged `stale: true, source: 'stale'`); uncached incomplete responses fail with `IssuerMetadataValidationError`.
+- **Safe URL fields:** `org_url` and `org_logo` accept only `http:` / `https:` URLs.
+- **Domain-change isolation:** if an issuer's `home_domain` changes after caching, the service logs a warning and resolves the new domain without mutating the old domain's cache entry.
+
 ## Endpoints
 
 | Method | Path | Auth | Purpose |
