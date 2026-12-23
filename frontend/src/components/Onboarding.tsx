@@ -76,9 +76,7 @@ function Onboarding({ onDismiss }: OnboardingProps) {
   }, [step, finish])
 
   const goPrev = useCallback(() => {
-    if (step > 0) {
-      setStep((s) => s - 1)
-    }
+    setStep((s) => (s > 0 ? s - 1 : s))
   }, [])
 
   useEffect(() => {

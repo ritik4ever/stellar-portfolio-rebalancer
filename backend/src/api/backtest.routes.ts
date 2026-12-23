@@ -176,10 +176,14 @@ async function executeBacktestPriceWindow(
             logger.error('[BACKTEST] Simulation failed', { recordId, error: getErrorObject(error) })
         }
 
-        return fail(res, statusCode, errorCode, errorMessage, {
-            recordId,
-            status: 'failed',
-        })
+        return fail(
+            res,
+            statusCode,
+            errorCode,
+            errorMessage,
+            isDataError ? { recordId, status: 'failed' } : undefined,
+            { exposeDetails: isDataError }
+        )
     } finally {
         if (portfolioId) {
             await backtestStorage.releaseLock(portfolioId)

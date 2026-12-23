@@ -626,7 +626,7 @@ const PortfolioSettings: React.FC<PortfolioSettingsProps> = ({
                   >
                     <div className="flex items-center gap-3">
                       <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold text-white ${
-                        asset === 'XLM' ? 'bg-blue-500' : 'bg-purple-500'
+                        asset === 'XLM' ? 'bg-blue-600' : 'bg-purple-600'
                       }`}>
                         {asset.slice(0, 2)}
                       </div>

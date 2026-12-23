@@ -81,7 +81,7 @@ async function serializeRefreshByTokenHash<T>(
  */
 export async function rotateRefreshToken(
   refreshToken: string,
-): Promise<RefreshTokenRotationOutcome> {
+
   const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
   return serializeRefreshByTokenHash(tokenHash, async () => {
@@ -90,43 +90,7 @@ export async function rotateRefreshToken(
       return handleRefreshTokenReuse(refreshToken, tokenHash);
     }
 
-    // A live token whose family was already revoked must not be honoured.
-    if (row.family_id) {
-      const family = await getRefreshTokenFamily(row.family_id);
-      if (family?.revoked) {
-        await deleteRefreshTokenById(row.id).catch(() => {});
-        logger.warn('Refresh attempted with a token from a revoked family', {
-          userAddress: row.user_address,
-          familyId: row.family_id,
-        });
-        return {
-          status: 'revoked',
-          code: 'REFRESH_TOKEN_FAMILY_REVOKED',
-          familyId: row.family_id,
-          userAddress: row.user_address,
-        };
-      }
-    }
 
-    const secret = getJwtSecret();
-    let remainingTtlSec = getAuthConfig().refreshExpirySec;
-    try {
-      const decoded = jwt.verify(refreshToken, secret) as TokenPayload & {
-        jti?: string;
-      };
-      if (decoded.type !== "refresh") {
-        return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
-      }
-      if (decoded.exp) {
-        remainingTtlSec = Math.max(0, decoded.exp - Math.floor(Date.now() / 1000));
-      }
-    } catch {
-      await deleteRefreshTokenById(row.id).catch(() => {});
-      return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
-    }
-
-    const familyId = row.family_id ?? generateRefreshTokenFamilyId();
-    const generation = (row.generation ?? 0) + 1;
 
     // Tokens minted before this feature have no family; adopt them into one so the
     // very next rotation is protected.
@@ -134,9 +98,7 @@ export async function rotateRefreshToken(
       await createRefreshTokenFamily(familyId, row.user_address);
     }
 
-    await tokenRevocationService.addRevokedToken(tokenHash, remainingTtlSec);
-    await recordRotatedRefreshToken(refreshToken, familyId, row.generation ?? 0, row.expires_at);
-    await deleteRefreshTokenById(row.id);
+
 
     const metadata: RefreshTokenMetadata = {
       ...(row.metadata || {}),
@@ -183,7 +145,7 @@ async function handleRefreshTokenReuse(
 
   if (rotated) {
     const family = await getRefreshTokenFamily(rotated.family_id);
-    const userAddress = family?.user_address ?? decodeSubject(refreshToken);
+    const userAddress = family?.user_address ?? verifyRefreshSubject(refreshToken) ?? 'unknown';
     const revokedCount = await revokeRefreshTokenFamily(rotated.family_id, 'reused_rotated_token');
 
     recordAuthAuditEvent({
@@ -217,7 +179,14 @@ async function handleRefreshTokenReuse(
   const revoked = await tokenRevocationService.isRevoked(tokenHash);
   if (!revoked) return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
 
-  const userAddress = decodeSubject(refreshToken);
+  // Verify signature before trusting the subject claim so forged or malformed
+  // tokens cannot trigger revocation of another account's sessions.
+  const userAddress = verifyRefreshSubject(refreshToken);
+  if (!userAddress) {
+    logger.warn('Revoked refresh token failed signature verification — ignoring subject');
+    return;
+  }
+
   await deleteAllRefreshTokensForUser(userAddress);
   await tokenRevocationService.revokeAllForUser(userAddress);
   recordAuthAuditEvent({
@@ -235,11 +204,16 @@ async function handleRefreshTokenReuse(
   };
 }
 
-function decodeSubject(token: string): string {
+function verifyRefreshSubject(token: string): string | null {
   try {
-    const decoded = jwt.decode(token) as (TokenPayload & { sub?: string }) | null;
-    return decoded?.sub || 'unknown';
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      ignoreExpiration: true,
+    }) as (TokenPayload & { sub?: string }) | null;
+    if (!decoded || decoded.type !== 'refresh' || !decoded.sub) {
+      return null;
+    }
+    return decoded.sub;
   } catch {
-    return 'unknown';
+    return null;
   }
 }

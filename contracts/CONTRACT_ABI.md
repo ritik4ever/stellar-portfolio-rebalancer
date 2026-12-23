@@ -101,7 +101,10 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
   - Same as `create_portfolio` plus:
   - `strategy`: `StrategyType` enum — `Threshold (0)`, `Periodic (1)`, `Volatility (2)`, or `Custom (3)`.
   - `strategy_config`: `StrategyConfig` struct with fields `interval_seconds`, `volatility_threshold_bps`, `min_interval_seconds`.
-- **Returns:** Same as `create_portfolio`.
+- **Returns:** Same as `create_portfolio`, plus:
+  - `Err(Error::InvalidCooldown)` — `Periodic` with `interval_seconds == 0`, or `Custom` with `min_interval_seconds == 0`.
+  - `Err(Error::InvalidThreshold)` — `Volatility` with `volatility_threshold_bps` outside `1..=10_000`.
+- **Strategy validation atomicity:** strategy parameters are validated before any portfolio counter, storage entry, balance, or external call is touched. A rejected strategy consumes no portfolio ID and leaves existing portfolios, balances, and token funds unchanged.
 
 #### Portfolio ID derivation (deterministic)
 
@@ -253,6 +256,7 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 
 - **Purpose:** Validates post-trade balances against slippage tolerance (per `slippage_policy_version` on the portfolio), updates `last_rebalance`, and emits `("portfolio","rebalanced")`.
 - **Committed event:** After all token legs and portfolio state succeed, emits one `("portfolio","rebalance_committed")` event with `(portfolio_id, timestamp, trades, resulting_balances, total_fee_paid)`. `resulting_balances` is a complete post-commit map. Failed invocations emit no committed event and roll back the full invocation.
+- **Oracle decoding and stop-loss events:** after state and NAV snapshot commit, emits one `("reflector","decoded")` event per accepted asset quote in ascending asset order with `(portfolio_id, asset, source, ledger, accepted_price, price_timestamp)`, followed by one `("stop_loss","triggered")` event per triggered asset with `(portfolio_id, asset, current_price)`, then `portfolio.rebalanced` and `portfolio.rebalance_committed`. Stale or non-positive quotes are ignored by stop-loss checks, and failed invocations emit none of these events.
 - **Persistent lifetime:** Portfolio entries renew below 17,280 ledgers remaining, extending to 518,400 ledgers (one-day threshold and thirty-day extension at five seconds per ledger). An already expired entry cannot be recovered.
 - **Parameters:**
   - `portfolio_id`: Portfolio to rebalance.

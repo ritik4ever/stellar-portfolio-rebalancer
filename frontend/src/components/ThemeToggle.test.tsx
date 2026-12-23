@@ -46,4 +46,17 @@ describe('ThemeToggle', () => {
         expect(button.className).not.toMatch(/(^|\s)text-gray-500(\s|$)/)
         expect(button.className).not.toContain('dark:text-gray-400')
     })
+
+    it('cycles the label from dark back to system', () => {
+        themeMocks.isDark = true
+        themeMocks.preference = 'dark'
+        render(<ThemeToggle />)
+        expect(screen.getByRole('button', { name: /theme: dark\. switch to system mode/i })).toBeInTheDocument()
+    })
+
+    it('cycles the label from system to light', () => {
+        themeMocks.preference = 'system'
+        render(<ThemeToggle />)
+        expect(screen.getByRole('button', { name: /theme: system\. switch to light mode/i })).toBeInTheDocument()
+    })
 })

@@ -142,12 +142,24 @@ pub fn build_rebalance_preview(
     portfolio: &Portfolio,
     reflector_client: &crate::reflector::ReflectorClient,
 ) -> Result<RebalancePreview, Error> {
+    build_rebalance_preview_with_quotes(env, portfolio, reflector_client)
+        .map(|(preview, _)| preview)
+}
+
+/// Builds the rebalance preview and returns the validated quotes accepted for
+/// each target-allocation asset.
+pub fn build_rebalance_preview_with_quotes(
+    env: &Env,
+    portfolio: &Portfolio,
+    reflector_client: &crate::reflector::ReflectorClient,
+) -> Result<(RebalancePreview, Map<Address, crate::reflector::PriceData>), Error> {
     let current_time = env.ledger().timestamp();
     let mut candidate_trades = Map::new(env);
     let mut skipped_assets = Vec::new(env);
     let mut skip_reasons = Map::new(env);
     let mut threshold_decisions = Map::new(env);
     let mut rebalance_needed = false;
+    let mut accepted_quotes: Map<Address, crate::reflector::PriceData> = Map::new(env);
 
     let total_value = match calculate_portfolio_value(
         env,
@@ -157,14 +169,17 @@ pub fn build_rebalance_preview(
     ) {
         Ok(value) if value > 0 => value,
         Ok(_) => {
-            return Ok(RebalancePreview {
-                candidate_trades,
-                skipped_assets,
-                skip_reasons,
-                threshold_decisions,
-                rebalance_needed: false,
-                total_value: 0,
-            });
+            return Ok((
+                RebalancePreview {
+                    candidate_trades,
+                    skipped_assets,
+                    skip_reasons,
+                    threshold_decisions,
+                    rebalance_needed: false,
+                    total_value: 0,
+                },
+                accepted_quotes,
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -180,6 +195,7 @@ pub fn build_rebalance_preview(
                 continue;
             }
             current_prices.set(asset.clone(), price_data.price);
+            accepted_quotes.set(asset.clone(), price_data);
         } else {
             skipped_assets.push_back(asset.clone());
             skip_reasons.set(asset.clone(), AssetSkipReason::MissingPrice);
@@ -245,14 +261,17 @@ pub fn build_rebalance_preview(
         }
     }
 
-    Ok(RebalancePreview {
-        candidate_trades,
-        skipped_assets,
-        skip_reasons,
-        threshold_decisions,
-        rebalance_needed,
-        total_value,
-    })
+    Ok((
+        RebalancePreview {
+            candidate_trades,
+            skipped_assets,
+            skip_reasons,
+            threshold_decisions,
+            rebalance_needed,
+            total_value,
+        },
+        accepted_quotes,
+    ))
 }
 
 pub fn asset_decimals_for(portfolio: &Portfolio, asset: Address) -> u32 {
@@ -367,6 +386,22 @@ pub fn emit_portfolio_rebalanced(env: &Env, portfolio_id: u64, timestamp: u64) {
     );
 }
 
+/// Emits a `("portfolio", "alloc_upd")` event when target allocations are updated.
+///
+/// Payload: `(portfolio_id: u64, old_allocations: Map<Address, u32>, new_allocations: Map<Address, u32>)`.
+/// Emitted once after the updated allocations are committed to persistent storage.
+pub fn emit_allocation_updated(
+    env: &Env,
+    portfolio_id: u64,
+    old_allocations: Map<Address, u32>,
+    new_allocations: Map<Address, u32>,
+) {
+    env.events().publish(
+        (symbol_short!("portfolio"), Symbol::new(env, "alloc_upd")),
+        (portfolio_id, old_allocations, new_allocations),
+    );
+}
+
 /// Emits the canonical detailed event once a rebalance's state has been committed.
 /// `trades` contains the signed committed delta for each asset, keyed by asset address.
 pub fn emit_rebalance_committed(
@@ -419,30 +454,44 @@ pub fn validate_slippage_policy_version(version: u32) -> bool {
 #[cfg(test)]
 mod rebalance_event_tests {
     use super::*;
-    use soroban_sdk::{testutils::{Address as _, Events}, IntoVal};
+    use soroban_sdk::{testutils::{Address as _, Events}, TryFromVal, Val};
 
     #[test]
     fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
         let env = Env::default();
+        let contract_id = env.register_contract(None, crate::PortfolioRebalancer);
         let asset = Address::generate(&env);
         let mut trades = Map::new(&env);
         trades.set(asset.clone(), -25i128);
         let mut resulting_balances = Map::new(&env);
         resulting_balances.set(asset.clone(), 75i128);
 
-        emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
-
-        let events = env.events().all();
+        let contract_events = env.as_contract(&contract_id, || {
+            emit_rebalance_committed(&env, 17, 1234, &trades, &resulting_balances, 2);
+            env.events().all()
+        });
+        let events = contract_events.events();
         assert_eq!(events.len(), 1);
-        let (_, topics, data) = events.get(0).unwrap();
+        let event = events.get(0).unwrap();
+        let body = match &event.body {
+            soroban_sdk::xdr::ContractEventBody::V0(v0) => v0,
+            _ => unreachable!("only V0 contract events are emitted"),
+        };
+        let mut topics: Vec<Symbol> = Vec::new(&env);
+        for scval in body.topics.iter() {
+            let val = Val::try_from_val(&env, scval).unwrap();
+            topics.push_back(Symbol::try_from_val(&env, &val).unwrap());
+        }
         let expected_topics = soroban_sdk::vec![
             &env,
-            Symbol::new(&env, "portfolio").into_val(&env),
-            Symbol::new(&env, "rebalance_committed").into_val(&env),
+            Symbol::new(&env, "portfolio"),
+            Symbol::new(&env, "rebalance_committed"),
         ];
-        let expected_data = (17u64, 1234u64, trades, resulting_balances, 2i128).into_val(&env);
-
         assert_eq!(topics, expected_topics);
-        assert_eq!(data, expected_data);
+
+        let data_val = Val::try_from_val(&env, &body.data).unwrap();
+        let data: (u64, u64, Map<Address, i128>, Map<Address, i128>, i128) =
+            TryFromVal::try_from_val(&env, &data_val).unwrap();
+        assert_eq!(data, (17u64, 1234u64, trades, resulting_balances, 2i128));
     }
 }
