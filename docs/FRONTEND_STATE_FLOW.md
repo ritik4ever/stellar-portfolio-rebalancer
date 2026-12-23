@@ -230,6 +230,10 @@ The backend supports WebSocket connections for live updates. When connected:
    );
    ```
 
+### Realtime Status Banner (`RealtimeStatusBanner.tsx`)
+
+`RealtimeStatusBanner` renders the live WebSocket connection status (`connected`, `connecting`, `reconnecting`, `paused`, `disconnected`) in a viewport-bounded (`max-w-[calc(100vw-1.5rem)]`) fixed container that wraps cleanly at narrow widths (down to 320px) and 200% text zoom. Its outer wrapper uses `pointer-events-none` (with `pointer-events-auto` on the `Retry` button) so active rebalance controls and the latest confirmed execution state remain visible and operable during reconnects.
+
 ---
 
 ## Common Workflows

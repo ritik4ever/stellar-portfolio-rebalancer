@@ -93,4 +93,90 @@ describe("RealtimeStatusBanner", () => {
     expect(screen.getByText(/live updates disconnected/i)).toBeInTheDocument();
     expect(banner.className).toContain("red");
   });
+
+  it("bounds width and wraps content for 320px viewports and 200% text zoom", () => {
+    mockUseRealtimeConnection.mockReturnValue({
+      state: "reconnecting",
+      reconnect: vi.fn(),
+      reconnectInfo: { attempt: 3, maxAttempts: 5, nextRetryMs: 8000 },
+      report: null,
+      readinessLoading: false,
+      readinessError: null,
+    });
+    render(<RealtimeStatusBanner />);
+    const banner = screen.getByRole("alert");
+    const retryButton = screen.getByRole("button", { name: /retry/i });
+
+    expect(banner.className).toContain("max-w-[calc(100vw-1.5rem)]");
+    expect(banner.className).toContain("pointer-events-none");
+    expect(banner.firstElementChild?.className).toContain("flex-wrap");
+    expect(retryButton.className).toContain("pointer-events-auto");
+    expect(retryButton.className).toContain("shrink-0");
+    expect(retryButton.className).toContain("whitespace-nowrap");
+  });
+
+  it("keeps controls and latest confirmed execution state visible and operable during a reconnect", () => {
+    const reconnect = vi.fn();
+    const onConfirmAction = vi.fn();
+
+    mockUseRealtimeConnection.mockReturnValue({
+      state: "reconnecting",
+      reconnect,
+      reconnectInfo: { attempt: 1, maxAttempts: 5, nextRetryMs: 2000 },
+      report: null,
+      readinessLoading: false,
+      readinessError: null,
+    });
+
+    const { rerender } = render(
+      <div style={{ width: "320px", fontSize: "200%" }}>
+        <RealtimeStatusBanner />
+        <section aria-label="Active rebalance">
+          <p role="status">Latest confirmed execution: Rebalance #42 confirmed</p>
+          <button type="button" onClick={onConfirmAction}>
+            View execution details
+          </button>
+        </section>
+      </div>,
+    );
+
+    expect(screen.getByText(/reconnecting \(1\/5\)/i)).toBeVisible();
+    expect(
+      screen.getByText(/latest confirmed execution: rebalance #42 confirmed/i),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /retry/i }));
+    expect(reconnect).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /view execution details/i }),
+    );
+    expect(onConfirmAction).toHaveBeenCalledTimes(1);
+
+    mockUseRealtimeConnection.mockReturnValue({
+      state: "connected",
+      reconnect,
+      reconnectInfo: null,
+      report: null,
+      readinessLoading: false,
+      readinessError: null,
+    });
+
+    rerender(
+      <div style={{ width: "320px", fontSize: "200%" }}>
+        <RealtimeStatusBanner />
+        <section aria-label="Active rebalance">
+          <p role="status">Latest confirmed execution: Rebalance #42 confirmed</p>
+          <button type="button" onClick={onConfirmAction}>
+            View execution details
+          </button>
+        </section>
+      </div>,
+    );
+
+    expect(screen.getByText(/live updates/i)).toBeVisible();
+    expect(
+      screen.getByText(/latest confirmed execution: rebalance #42 confirmed/i),
+    ).toBeVisible();
+  });
 });
