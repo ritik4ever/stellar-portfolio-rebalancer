@@ -138,6 +138,29 @@ describe('POST /api/auth/challenge', () => {
         expect(res.body.error?.code).toBe('VALIDATION_ERROR')
     })
 
+    it('rejects access token on protected routes after logout (revocation propagated)', async () => {
+        const kp = Keypair.random()
+        const address = kp.publicKey()
+        const { accessToken, refreshToken } = await loginWithWallet(kp)
+
+        await request(app)
+            .post('/api/portfolio')
+            .send({ userAddress: address, allocations: { XLM: 60, USDC: 40 }, threshold: 5 })
+
+        await request(app)
+            .post('/api/auth/logout')
+            .set('Authorization', `Bearer ${accessToken}`)
+            .send({ refreshToken })
+            .expect(200)
+
+        const portfolioRes = await request(app)
+            .get(`/api/user/${address}/portfolios`)
+            .set('Authorization', `Bearer ${accessToken}`)
+            .expect(401)
+
+        expect(portfolioRes.body.error?.code).toBe('TOKEN_REVOKED')
+    })
+
     it('returns 400 when address is an empty string', async () => {
         const res = await request(app)
             .post('/api/auth/challenge')

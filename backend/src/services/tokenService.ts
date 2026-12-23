@@ -1,11 +1,20 @@
-
 import jwt from "jsonwebtoken";
 import {
-  createRefreshToken, findRefreshToken, findRefreshTokenById, deleteRefreshTokenById,
-  deleteAllRefreshTokensForUser, generateRefreshTokenId,
-  advanceRefreshTokenFamily, createRefreshTokenFamily, generateRefreshTokenFamilyId,
-} from '../db/refreshTokenDb.js';
+  createRefreshToken,
+  findRefreshToken,
+  findRefreshTokenById,
+  deleteRefreshTokenById,
+  deleteAllRefreshTokensForUser,
+  generateRefreshTokenId,
+  advanceRefreshTokenFamily,
+  createRefreshTokenFamily,
+  generateRefreshTokenFamilyId,
+} from "../db/refreshTokenDb.js";
 import { logger, logAudit } from "../utils/logger.js";
+import {
+  hashTokenForRevocation,
+  tokenRevocationService,
+} from "./tokenRevocation.js";
 import type { RefreshTokenMetadata } from "../types/index.js";
 
 const ACCESS_EXPIRY_SEC = parseInt(
@@ -100,7 +109,6 @@ export function generateAccessToken(address: string): string {
   );
 }
 
-
 export async function issueTokens(
   address: string,
   metadata?: RefreshTokenMetadata | null,
@@ -161,25 +169,55 @@ export function verifyAccessToken(token: string): TokenPayload | null {
   }
 }
 
+function getRemainingTokenTtlSec(token: string, fallbackSec: number): number {
+  const decoded = jwt.decode(token) as jwt.JwtPayload | null;
+  if (decoded?.exp) {
+    return Math.max(1, decoded.exp - Math.floor(Date.now() / 1000));
+  }
+  return Math.max(1, fallbackSec);
+}
+
 export async function revokeDeviceSession(
   userId: string,
   tokenId: string,
 ): Promise<{ success: boolean; reason?: string }> {
   const row = await findRefreshTokenById(tokenId);
-  if (!row) return { success: false, reason: 'not_found' };
-  if (row.user_address !== userId) return { success: false, reason: 'forbidden' };
+  if (!row) return { success: false, reason: "not_found" };
+  if (row.user_address !== userId) return { success: false, reason: "forbidden" };
+
+  if (row.token_hash) {
+    const ttlSec = Math.max(
+      1,
+      Math.ceil((new Date(row.expires_at).getTime() - Date.now()) / 1000),
+    );
+    await tokenRevocationService.addRevokedToken(row.token_hash, ttlSec);
+  }
+
   await deleteRefreshTokenById(tokenId);
-  logger.info('Device session revoked', { userId, tokenId });
+  logger.info("Device session revoked", { userId, tokenId });
   return { success: true };
 }
 
 export async function logout(
   refreshToken: string | undefined,
   address: string | undefined,
+  accessToken?: string,
 ): Promise<boolean> {
+  if (accessToken) {
+    const accessHash = hashTokenForRevocation(accessToken);
+    const ttlSec = getRemainingTokenTtlSec(accessToken, ACCESS_EXPIRY_SEC);
+    await tokenRevocationService.addRevokedToken(accessHash, ttlSec);
+  }
+
   if (refreshToken) {
     const row = await findRefreshToken(refreshToken);
     if (row) {
+      const refreshHash = row.token_hash || hashTokenForRevocation(refreshToken);
+      const ttlSec = Math.max(
+        1,
+        Math.ceil((new Date(row.expires_at).getTime() - Date.now()) / 1000),
+      );
+      await tokenRevocationService.addRevokedToken(refreshHash, ttlSec);
       await deleteRefreshTokenById(row.id).catch(() => {});
       recordAuthAuditEvent({
         action: "revocation",
@@ -191,22 +229,23 @@ export async function logout(
       return true;
     }
   }
+
   if (address) {
     const count = await deleteAllRefreshTokensForUser(address);
-    if (count > 0) {
-      logger.info("All refresh tokens invalidated for user", {
-        userId: address,
-        count,
-      });
-      recordAuthAuditEvent({
-        action: "revocation",
-        userAddress: address,
-        timestamp: new Date().toISOString(),
-        count,
-        details: { reason: "all_sessions" },
-      });
-      return true;
-    }
+    await tokenRevocationService.revokeAllForUser(address);
+    logger.info("All refresh tokens invalidated for user", {
+      userId: address,
+      count,
+    });
+    recordAuthAuditEvent({
+      action: "revocation",
+      userAddress: address,
+      timestamp: new Date().toISOString(),
+      count,
+      details: { reason: "all_sessions" },
+    });
+    return true;
   }
-  return false;
+
+  return Boolean(accessToken);
 }

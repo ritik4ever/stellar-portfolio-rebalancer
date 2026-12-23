@@ -37,3 +37,7 @@ router.get('/portfolio/:id/rebalance', requireApiKey, requireReadWrite, handler)
 A key that has been rotated stays valid until its grace window
 (`grace_expires_at`, default 5 minutes) elapses; after that it authenticates as
 revoked and is rejected with 401.
+
+API key lifecycle and rotation grace windows are independent of JWT/session
+revocation propagation (`tokenRevocationService`); revoking a user's JWT sessions
+does not alter API key grace-window semantics.
