@@ -3,7 +3,7 @@
  * Users must accept all before proceeding. Links open Legal pages.
  */
 
-import React, { useState } from 'react'
+import React, { useEffect, useRef, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { formatLegalVersionLabel, LEGAL_BUNDLE_VERSION } from '../content/legalMetadata'
 import { compareLegalVersions, useLatestLegalVersion } from '../utils/legalPolicyVersion'
@@ -16,7 +16,17 @@ interface ConsentModalProps {
     onOpenLegal: (doc: 'terms' | 'privacy' | 'cookies') => void
 }
 
-const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLegal }) => {
+// Choices belong to the displayed policy and user, never a later policy bundle.
+const ConsentModal: React.FC<ConsentModalProps> = (props) => (
+    <ConsentForm key={`${props.userId}:${LEGAL_BUNDLE_VERSION}`} {...props} />
+)
+
+const ConsentForm: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLegal }) => {
+    const mounted = useRef(true)
+    useEffect(() => {
+        mounted.current = true
+        return () => { mounted.current = false }
+    }, [])
     const [terms, setTerms] = useState(false)
     const [privacy, setPrivacy] = useState(false)
     const [cookies, setCookies] = useState(false)
@@ -59,6 +69,8 @@ const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLeg
         setPolicyNotice(null)
         try {
             const result = (await recordConsent.mutateAsync({ analytics, marketing })) as ConsentSaveResult | undefined
+            // A replaced policy form must not unlock the gate when its old save finishes.
+            if (!mounted.current) return
             const outcome = result?.decision
             if (outcome) setSaveReference(outcome.reference)
             if (outcome?.status === 'superseded') {
@@ -92,6 +104,7 @@ const ConsentModal: React.FC<ConsentModalProps> = ({ userId, onAccept, onOpenLeg
             }
             onAccept()
         } catch (e) {
+            if (!mounted.current) return
             setSaveState('failed')
             setError(e instanceof Error ? e.message : 'Failed to save consent. Please try again.')
         }

@@ -350,6 +350,23 @@ A consent decision is for the legal bundle version the modal shows
 - A save acknowledged after a withdrawal is still `superseded`, whatever its
   policy version. The withdrawal remains the latest decision.
 
+### Policy changes while the modal is open
+
+The modal binds its choices to the displayed `LEGAL_BUNDLE_VERSION` and user.
+A render with a different version resets the required and optional checkboxes,
+so the user must explicitly accept the new documents. A pending save from a
+replaced form cannot call `onAccept` and unlock the new form. Policy metadata
+is bundled with the frontend; this does not add server-side policy polling.
+
+`frontend/src/components/ConsentDecisionFlow.test.tsx` exercises the real gate,
+modal, mutation hooks, query cache, and decision ledger with a mutable policy
+fixture and deferred HTTP responses. It covers fresh acceptance after a policy
+change and a save acknowledged after withdrawal, including failed withdrawal
+reconciliation. No wallet, live funds, or network service is used.
+Run the focused suites from `frontend` with
+`npx vitest run --config vitest.consent.config.ts`; this uses the locked test
+dependencies and normal setup without loading the separate Storybook project.
+
 ### Pending vs committed outcome (redacted reference)
 
 The modal shows the save state with a **redacted** reference, e.g.
