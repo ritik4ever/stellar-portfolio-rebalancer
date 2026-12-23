@@ -88,6 +88,7 @@ function makeRequest() {
 // Wait before starting (allow backend to initialize)
 async function waitForBackendReady(maxRetries = 30) {
   console.log(`Waiting for backend at ${BASE_URL}...`);
+  let lastError;
   for (let i = 0; i < maxRetries; i++) {
     try {
       const result = await makeRequest();
@@ -95,12 +96,15 @@ async function waitForBackendReady(maxRetries = 30) {
         console.log('✓ Backend is ready');
         return;
       }
+      lastError = result.error || `HTTP ${result.statusCode}`;
     } catch (error) {
-      // Continue retrying
+      lastError = error.message;
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  console.warn('⚠ Backend may not be ready, proceeding anyway');
+  throw new Error(
+    `Backend did not become ready within ${maxRetries} seconds: ${lastError || 'no response'}`
+  );
 }
 
 // Load test worker
