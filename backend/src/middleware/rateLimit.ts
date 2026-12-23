@@ -1,4 +1,4 @@
-import { rateLimit } from "express-rate-limit";
+import { ipKeyGenerator, rateLimit } from "express-rate-limit";
 import { RedisStore } from "rate-limit-redis";
 import ioredisMod from "ioredis";
 const IORedis = (ioredisMod as any).default || ioredisMod;
@@ -153,7 +153,7 @@ function createHandler(windowMs: number, limitType: string) {
 // Key generator that combines IP and wallet address for authenticated requests
 function createKeyGenerator(prefix: string) {
   return (req: import("express").Request): string => {
-    const ip = req.ip || "unknown";
+    const ip = ipKeyGenerator(req.ip || "127.0.0.1");
     const userAddress = req.user?.address;
 
     // For authenticated requests, use both IP and wallet address
