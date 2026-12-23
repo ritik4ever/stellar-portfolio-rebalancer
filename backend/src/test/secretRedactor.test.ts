@@ -32,6 +32,15 @@ describe('secretRedactor', () => {
         expect(output.normalField).toBe('safe')
     })
 
+    it('redacts the share hash in public share paths', () => {
+        expect(redactString('/api/v1/portfolio/share/a1b2c3d4')).toBe('/api/v1/portfolio/share/[REDACTED]')
+        expect(redactString('/api/v1/portfolio/share/a1b2c3d4/og.png?v=2')).toBe(
+            '/api/v1/portfolio/share/[REDACTED]/og.png?v=2',
+        )
+        expect(redactObject({ path: '/API/Portfolio/Share/a1b2c3d4' }).path).not.toContain('a1b2c3d4')
+        expect(redactString('/api/v1/portfolio/portfolio-1/share')).toBe('/api/v1/portfolio/portfolio-1/share')
+    })
+
     it('keeps non-sensitive fields unchanged', () => {
         const input = {
             level: 'info',

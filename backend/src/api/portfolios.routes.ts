@@ -468,6 +468,7 @@ portfoliosRouter.get('/portfolio/share/:hash', async (req: Request, res: Respons
 
         const lookup = await getPublicShareView(hash)
         if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
+        if (lookup.status === 'expired') return fail(res, 410, 'GONE', 'This share link has expired')
         if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
 
         return ok(res, lookup.view)
@@ -490,8 +491,9 @@ portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: 
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
-        const lookup = await getPublicShareView(hash)
+        const lookup = await getPublicShareView(hash, 'og_image')
         if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
+        if (lookup.status === 'expired') return fail(res, 410, 'GONE', 'This share link has expired')
         if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
 
         const { portfolio, owner } = lookup.view

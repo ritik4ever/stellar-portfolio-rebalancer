@@ -2903,7 +2903,7 @@ getConsent(userId: string): ConsentRecord | undefined {
           revokedAt: row.revoked_at,
         };
       } catch (err) {
-        throw new Error(`Failed to get public share by hash '${hash}': ${err}`);
+        throw new Error(`Failed to get public share by hash: ${err}`);
       }
     });
   }

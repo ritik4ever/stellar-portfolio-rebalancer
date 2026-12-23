@@ -72,6 +72,7 @@ The backend publishes:
 - readiness status gauge
 - BullMQ queue depth metrics
 - portfolio persistence outcomes (`stellar_portfolio_portfolio_persistence_outcomes_total`)
+- public share lookup outcomes (`stellar_portfolio_public_share_outcomes_total`)
 - structured JSON logs for Loki ingestion
 
 `portfolio_persistence_outcomes_total` distinguishes `success`, `delayed`, and
@@ -450,9 +451,15 @@ Significant system actions (e.g., portfolio creations, configuration changes) ar
 
 Circuit breaker, cooldown, and concentration-limit decisions are logged as `[GUARDRAIL] <guardrail> <outcome>`. Each line has a `source`, a `reasonCode`, and diagnostic context. The `outcome` field (`allowed`, `delayed`, or `blocked`) tells operators whether work went ahead, was held back for now, or needs action. See [GUARDRAIL_OUTCOMES.md](GUARDRAIL_OUTCOMES.md) for the reason codes, the cooldown boundary contract, and example queries.
 
+### Public share outcomes
+
+Every lookup of a public portfolio share is logged as `Public share outcome` with `event: "public_share_outcome"`. See [PUBLIC_SHARE_OUTCOMES.md](PUBLIC_SHARE_OUTCOMES.md) for the reason codes, fields, metric, and example queries.
+
 ### Redaction
 
 For security and compliance, sensitive fields in log payloads (like passwords, tokens, or PII) are automatically redacted before the log is printed.
+
+The share hash in `/portfolio/share/<hash>` paths is a credential, so it is logged as `/portfolio/share/[REDACTED]`.
 
 ---
 

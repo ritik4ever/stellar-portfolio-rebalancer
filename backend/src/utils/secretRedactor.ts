@@ -13,6 +13,8 @@ const QUERY_PARAM_KEY_REGEX = /([?&](?:api_key|apikey|x_cg_pro_api_key|x_cg_demo
 const BEARER_TOKEN_REGEX = /\bBearer\s+\S+/gi;
 // Matches database/URI credentials, e.g. postgres://user:password@host
 const URI_CREDENTIALS_REGEX = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\\@\s:]+):([^/\\@\s]+)@/g;
+// Matches the share hash in public share URLs; the hash alone grants access to the shared portfolio
+const PUBLIC_SHARE_PATH_REGEX = /(\/portfolio\/share\/)[^/?#\s"']+/gi;
 // Matches password/credential assignments or messages like password "...", password=..., password authentication failed for user "secret_admin"
 const CREDENTIALS_KV_REGEX = /(password\s+authentication\s+failed\s+for\s+user\s+)(?:"[^"]*"|'[^']*'|\S+)|(\b(?:password|passwd|pwd)\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)/gi;
 
@@ -71,6 +73,8 @@ export function redactString(str: string): string {
         .replace(CG_API_KEY_REGEX, REDACTED_HINT)
         // Redact keys in URLs
         .replace(QUERY_PARAM_KEY_REGEX, `$1${REDACTED_HINT}`)
+        // Redact public share hashes in request paths
+        .replace(PUBLIC_SHARE_PATH_REGEX, `$1${REDACTED_HINT}`)
         // Redact Bearer tokens
         .replace(BEARER_TOKEN_REGEX, `Bearer ${REDACTED_HINT}`)
         // Redact URI credentials (e.g. postgres://user:password@host -> postgres://[REDACTED]@[host])

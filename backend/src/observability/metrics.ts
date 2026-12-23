@@ -804,6 +804,31 @@ export function recordPortfolioPersistenceOutcome(input: {
     }
 }
 
+// ── Public share token outcomes (SPR-2026-374) ──────────────────────────────
+
+const publicShareOutcomesTotal = new Counter({
+    name: `${observabilityConfig.metrics.prefix}public_share_outcomes_total`,
+    help: 'Public portfolio share lookups by surface, outcome, and reason code',
+    labelNames: ['surface', 'outcome', 'reason_code'] as const,
+    registers: [register],
+})
+
+export function recordPublicShareOutcomeMetric(input: {
+    surface: string
+    outcome: string
+    reasonCode: string
+}): void {
+    try {
+        publicShareOutcomesTotal.inc({
+            surface: input.surface,
+            outcome: input.outcome,
+            reason_code: input.reasonCode,
+        })
+    } catch (error) {
+        console.error('[METRICS] Failed to record public share outcome:', error)
+    }
+}
+
 // ── Partial trade handling outcomes (SPR-2026-129) ──────────────────────────
 
 export type PartialTradeObservabilityOutcome = 'success' | 'delay' | 'blocked'
