@@ -51,6 +51,8 @@ describe("authService – JWT secret enforcement", () => {
   });
 
   describe("getAuthConfig", () => {
+    const address = "GADDRESS123";
+
     it("returns enabled=false when JWT_SECRET is not set", async () => {
       vi.stubEnv("JWT_SECRET", "");
       const { getAuthConfig } = await import("../services/authService.js");
@@ -79,6 +81,117 @@ describe("authService – JWT secret enforcement", () => {
       vi.stubEnv("JWT_SECRET", "a".repeat(64));
       const { getAuthConfig } = await import("../services/authService.js");
       expect(getAuthConfig().enabled).toBe(true);
+    });
+
+    it("records rotated outcome with redacted correlationId and family diagnostics", async () => {
+      const { refreshTokens, getRecentAuthAuditEvents } = await import("../services/authService.js");
+      const { findRefreshToken, deleteRefreshTokenById, createRefreshToken } =
+        await import("../db/refreshTokenDb.js");
+
+      const oldRefreshToken = jwt.sign(
+        { sub: address, type: "refresh", jti: "rotate-cid-jti", exp: Math.floor(Date.now() / 1000) + 604800 },
+        "e".repeat(32),
+      );
+
+      vi.mocked(findRefreshToken).mockResolvedValueOnce({
+        id: "rotate-cid-jti",
+        user_address: address,
+        token_hash: "rotate-hash",
+        expires_at: new Date(Date.now() + 604800000),
+        created_at: new Date(),
+        family_id: "fam-1",
+        generation: 0,
+      });
+      vi.mocked(deleteRefreshTokenById).mockResolvedValueOnce(true);
+      vi.mocked(createRefreshToken).mockResolvedValue();
+
+      const result = await refreshTokens(oldRefreshToken, `Bearer ${oldRefreshToken}`);
+
+      expect(result).not.toBeNull();
+      const events = getRecentAuthAuditEvents(1);
+      expect(events[0].action).toBe("refresh");
+      expect(events[0].userAddress).toBe(address);
+      expect(events[0].details).toMatchObject({
+        outcome: "rotated",
+        familyId: "fam-1",
+        generation: 1,
+      });
+      expect(String(events[0].details?.correlationId)).toMatch(/^cid:redacted:/);
+      expect(String(events[0].details?.correlationId)).not.toContain(oldRefreshToken);
+    });
+
+    it("records replay_detected outcome with redacted correlationId on rotated token reuse", async () => {
+      const { refreshTokens, getRecentAuthAuditEvents } = await import("../services/authService.js");
+      const { findRotatedRefreshToken, getRefreshTokenFamily, revokeRefreshTokenFamily } =
+        await import("../db/refreshTokenDb.js");
+
+      const replayedToken = jwt.sign(
+        { sub: address, type: "refresh", jti: "replayed-jti" },
+        "e".repeat(32),
+      );
+
+      vi.mocked(findRotatedRefreshToken).mockResolvedValueOnce({
+        token_hash: "rotated-hash",
+        family_id: "fam-replay",
+        generation: 2,
+        rotated_at: new Date(),
+      });
+      vi.mocked(getRefreshTokenFamily).mockResolvedValueOnce({
+        id: "fam-replay",
+        user_address: address,
+        current_generation: 2,
+        revoked: false,
+        revoked_reason: null,
+      });
+      vi.mocked(revokeRefreshTokenFamily).mockResolvedValueOnce(1);
+
+      const result = await refreshTokens(replayedToken, "req-corr-9988776655443322");
+
+      expect(result).toBeNull();
+      const events = getRecentAuthAuditEvents(1);
+      expect(events[0].action).toBe("revocation");
+      expect(events[0].userAddress).toBe(address);
+      expect(events[0].details).toMatchObject({
+        outcome: "replay_detected",
+        reason: "reused_rotated_token",
+        familyId: "fam-replay",
+        replayedGeneration: 2,
+      });
+      expect(String(events[0].details?.correlationId)).not.toContain("replayedToken");
+    });
+
+    it("records rejected outcome with redacted correlationId on expired token", async () => {
+      const { refreshTokens, getRecentAuthAuditEvents } = await import("../services/authService.js");
+      const { findRefreshToken, deleteRefreshTokenById } = await import("../db/refreshTokenDb.js");
+
+      const expiredToken = jwt.sign(
+        { sub: address, type: "refresh", jti: "exp-cid-jti" },
+        "e".repeat(32),
+        { expiresIn: -1 },
+      );
+
+      vi.mocked(findRefreshToken).mockResolvedValueOnce({
+        id: "exp-cid-jti",
+        user_address: address,
+        token_hash: "exp-hash",
+        expires_at: new Date(Date.now() - 1000),
+        created_at: new Date(),
+        family_id: "fam-exp",
+        generation: 1,
+      });
+      vi.mocked(deleteRefreshTokenById).mockResolvedValueOnce(true);
+
+      const result = await refreshTokens(expiredToken, "cid-short");
+
+      expect(result).toBeNull();
+      const events = getRecentAuthAuditEvents(1);
+      expect(events[0].action).toBe("revocation");
+      expect(events[0].details).toMatchObject({
+        outcome: "rejected",
+        correlationId: "cid-short",
+        reason: "jwt_verification_failed",
+        familyId: "fam-exp",
+      });
     });
 
     it("exposes correct default expiry values", async () => {
