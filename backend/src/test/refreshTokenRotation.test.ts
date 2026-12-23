@@ -22,11 +22,20 @@ const revokedTokens = new Set<string>()
 const revokedUsers = new Set<string>()
 
 vi.mock('../services/tokenRevocation.js', () => ({
+    hashAuthToken: (token: string) => {
+        const { createHash } = require('node:crypto')
+        return createHash('sha256').update(token).digest('hex')
+    },
     tokenRevocationService: {
         addRevokedToken: vi.fn(async (hash: string) => { revokedTokens.add(hash) }),
         isRevoked: vi.fn(async (hash: string) => revokedTokens.has(hash)),
         revokeAllForUser: vi.fn(async (user: string) => { revokedUsers.add(user) }),
         isUserRevoked: vi.fn(async (user: string) => revokedUsers.has(user)),
+        isAccessTokenRevoked: vi.fn(async (token: string, user: string) => {
+            const { createHash } = require('node:crypto')
+            const hash = createHash('sha256').update(token).digest('hex')
+            return revokedTokens.has(hash) || revokedUsers.has(user)
+        }),
     },
 }))
 

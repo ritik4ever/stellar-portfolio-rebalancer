@@ -30,12 +30,17 @@ vi.mock("../db/refreshTokenDb.js", () => ({
 }));
 
 vi.mock("../services/tokenRevocation.js", () => ({
+  hashAuthToken: (token: string) => {
+    const { createHash } = require("node:crypto");
+    return createHash("sha256").update(token).digest("hex");
+  },
   tokenRevocationService: {
     init: vi.fn(() => Promise.resolve()),
     addRevokedToken: vi.fn(() => Promise.resolve()),
     isRevoked: vi.fn(() => Promise.resolve(false)),
     revokeAllForUser: vi.fn(() => Promise.resolve()),
     isUserRevoked: vi.fn(() => Promise.resolve(false)),
+    isAccessTokenRevoked: vi.fn(() => Promise.resolve(false)),
     deinit: vi.fn(() => Promise.resolve()),
     _resetForTest: vi.fn(),
   },

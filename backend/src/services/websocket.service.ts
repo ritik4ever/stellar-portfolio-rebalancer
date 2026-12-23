@@ -9,6 +9,7 @@ import {
 } from '../types/websocket.js';
 import { verifyAccessTokenForWebSocket } from '../middleware/requireJwt.js';
 import { getAuthConfig } from './authService.js';
+import { tokenRevocationService } from './tokenRevocation.js';
 import { logger } from '../utils/logger.js';
 import { ReflectorService } from './reflector.js';
 
@@ -16,6 +17,8 @@ interface ExtWebSocket extends WebSocket {
   isAlive: boolean;
   isSubscribed?: boolean;
   userId?: string;
+  accessToken?: string;
+  tokenIssuedAt?: number;
   sessionMetadata?: WSSessionMetadata;
   messageTimestamps?: number[];
 }
@@ -101,46 +104,60 @@ export const initRobustWebSocket = (wss: WebSocketServer) => {
   const authConfig = getAuthConfig();
 
   const interval = setInterval(() => {
-    wss.clients.forEach((ws) => {
-      const client = ws as ExtWebSocket;
-      
-     
-      if (client.sessionMetadata) {
-        const now = Date.now();
-        if (now >= client.sessionMetadata.tokenExpiryTimestamp * 1000) {
-          logger.info('[WS] Terminating connection — token expired', {
-            userId: client.userId,
-            expiredAt: client.sessionMetadata.tokenExpiresAt
-          });
-          ws.close(
-            1008, 
-            `Token expired at ${client.sessionMetadata.tokenExpiresAt}`
-          );
-          return;
-        }
-      }
+    void (async () => {
+      await Promise.all(Array.from(wss.clients).map(async (ws) => {
+        const client = ws as ExtWebSocket;
 
-      if (client.isAlive === false) {
-        logger.info('[WS] Terminating inactive connection', { userId: client.userId });
-        return ws.terminate();
-      }
+        if (client.sessionMetadata) {
+          const now = Date.now();
+          if (now >= client.sessionMetadata.tokenExpiryTimestamp * 1000) {
+            logger.info('[WS] Terminating connection — token expired', {
+              userId: client.userId,
+              expiredAt: client.sessionMetadata.tokenExpiresAt
+            });
+            ws.close(1008, `Token expired at ${client.sessionMetadata.tokenExpiresAt}`);
+            return;
+          }
 
-      client.isAlive = false;
-      ws.ping();
-      if (client.isSubscribed) {
-        sendWsMessage(ws, {
-          type: 'HEARTBEAT',
-          payload: {
-            serverTime: Date.now(),
-            heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
-            reconnectPolicy: {
-              maxAttempts: RECONNECT_MAX_ATTEMPTS,
-              suggestedBackoffMs: RECONNECT_SUGGESTED_BACKOFF_MS
+          if (client.userId && client.accessToken) {
+            try {
+              const revoked = await tokenRevocationService.isAccessTokenRevoked(client.accessToken, client.userId, client.tokenIssuedAt);
+              if (revoked) {
+                logger.info('[WS] Terminating connection — token revoked', { userId: client.userId });
+                ws.close(1008, 'Token revoked');
+                return;
+              }
+            } catch (error) {
+              logger.warn('[WS] Revocation check failed during heartbeat', {
+                userId: client.userId,
+                error: error instanceof Error ? error.message : String(error)
+              });
             }
           }
-        });
-      }
-    });
+        }
+
+        if (client.isAlive === false) {
+          logger.info('[WS] Terminating inactive connection', { userId: client.userId });
+          return ws.terminate();
+        }
+
+        client.isAlive = false;
+        ws.ping();
+        if (client.isSubscribed) {
+          sendWsMessage(ws, {
+            type: 'HEARTBEAT',
+            payload: {
+              serverTime: Date.now(),
+              heartbeatIntervalMs: HEARTBEAT_INTERVAL_MS,
+              reconnectPolicy: {
+                maxAttempts: RECONNECT_MAX_ATTEMPTS,
+                suggestedBackoffMs: RECONNECT_SUGGESTED_BACKOFF_MS
+              }
+            }
+          });
+        }
+      }));
+    })();
   }, HEARTBEAT_INTERVAL_MS);
 
   const PRICE_BROADCAST_INTERVAL_MS = 30_000;
@@ -172,7 +189,7 @@ export const initRobustWebSocket = (wss: WebSocketServer) => {
     attachedServer = null;
   });
 
-  wss.on('connection', (ws: WebSocket, req: any) => {
+  wss.on('connection', async (ws: WebSocket, req: any) => {
     const extWs = ws as ExtWebSocket;
     extWs.isAlive = true;
 
@@ -193,8 +210,21 @@ export const initRobustWebSocket = (wss: WebSocketServer) => {
         return;
       }
 
+      const revoked = await tokenRevocationService.isAccessTokenRevoked(
+        token ?? '',
+        verification.payload.sub,
+        typeof verification.payload.iat === 'number' ? verification.payload.iat : undefined,
+      );
+      if (revoked) {
+        logger.warn('[WS] Connection rejected — token revoked', { userId: verification.payload.sub });
+        ws.close(1008, 'Token revoked');
+        return;
+      }
+
       // Store authenticated session metadata
       extWs.userId = verification.payload.sub;
+      extWs.accessToken = token ?? '';
+      extWs.tokenIssuedAt = typeof verification.payload.iat === 'number' ? verification.payload.iat : undefined;
       extWs.sessionMetadata = {
         userId: verification.payload.sub,
         authenticatedAt: new Date().toISOString(),
@@ -237,7 +267,7 @@ export const initRobustWebSocket = (wss: WebSocketServer) => {
 
 
 
-    ws.on('message', (rawData) => {
+    ws.on('message', async (rawData) => {
       extWs.isAlive = true;
 
       // Rate limit check per connection
@@ -272,6 +302,21 @@ export const initRobustWebSocket = (wss: WebSocketServer) => {
             `Token expired at ${extWs.sessionMetadata.tokenExpiresAt}`
           );
           return;
+        }
+        if (extWs.userId && extWs.accessToken) {
+          try {
+            const revoked = await tokenRevocationService.isAccessTokenRevoked(extWs.accessToken, extWs.userId, extWs.tokenIssuedAt);
+            if (revoked) {
+              logger.warn('[WS] Closing connection — token revoked on message', { userId: extWs.userId });
+              ws.close(1008, 'Token revoked');
+              return;
+            }
+          } catch (error) {
+            logger.warn('[WS] Revocation check failed on message', {
+              userId: extWs.userId,
+              error: error instanceof Error ? error.message : String(error)
+            });
+          }
         }
       }
 
