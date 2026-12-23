@@ -50,7 +50,7 @@
         "@sentry/node": "^10.75.2",
         "@sentry/profiling-node": "^10.75.2",
         "@stellar/stellar-sdk": "^17.1.0",
-        "axios": "^1.7.9",
+        "axios": "^1.21.0",
         "better-sqlite3": "^13.0.3",
         "bullmq": "^6.3.8",
         "cors": "^2.8.5",
@@ -72,6 +72,9 @@
         "twilio": "^6.1.1",
         "ws": "^8.21.3",
         "zod": "^4.6.5"
+    },
+    "overrides": {
+        "axios": "$axios"
     },
     "devDependencies": {
         "@types/better-sqlite3": "^9.6.0",
