@@ -33,6 +33,19 @@ The rotations index is authoritative and works without Redis. The Redis-backed
 revocation list is still consulted as a fallback so tokens revoked by other paths
 (logout-all) keep their existing behaviour.
 
+## Operator diagnostics and correlation IDs
+
+Refresh operations record one of three observable outcomes with a redacted
+`correlationId` (raw tokens, bearer headers, and secrets are never logged):
+
+- `rotated`: A valid active refresh token retired and issued generation `n + 1`
+  under `familyId` for the bound `account` (`userAddress`).
+- `rejected`: A refresh attempt failed validation or policy checks (expired/invalid
+  JWT, wrong token type, unknown token, or revoked family).
+- `replay_detected`: A previously rotated (or revoked) token was replayed,
+  revoking the affected token family and recording `replayedGeneration` and
+  `sessionsRevoked`.
+
 ## Storage
 
 | Table | Purpose |

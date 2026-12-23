@@ -105,7 +105,11 @@ router.post('/refresh', validateRequest(refreshTokenSchema, 400), async (req: Re
             return fail(res, 503, 'SERVICE_UNAVAILABLE', 'JWT auth not configured')
         }
         const { refreshToken } = req.body
-        const tokens = await refreshTokens(refreshToken)
+        const headerCorrelationId = res.getHeader('X-Correlation-Id')
+        const correlationId =
+            (typeof headerCorrelationId === 'string' ? headerCorrelationId : undefined) ||
+            req.requestId
+        const tokens = await refreshTokens(refreshToken, correlationId)
         if (!tokens) {
             return fail(res, 401, 'UNAUTHORIZED', 'Invalid or expired refresh token')
         }

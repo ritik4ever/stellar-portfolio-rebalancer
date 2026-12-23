@@ -1,17 +1,28 @@
 name: Observability Config Lint
 
+permissions:
+  contents: read
+
 on:
   pull_request:
     paths:
       - 'deployment/observability/**'
       - 'scripts/loki-retention-check.sh'
       - 'docs/OBSERVABILITY.md'
+      - '.github/workflows/observability-lint.yml'
   push:
     branches: [main]
     paths:
       - 'deployment/observability/**'
       - 'scripts/loki-retention-check.sh'
       - 'docs/OBSERVABILITY.md'
+      - '.github/workflows/observability-lint.yml'
+
+env:
+  YQ_VERSION: v4.44.3
+  LOKI_CFG: deployment/observability/loki/loki-config.yml
+  PROMTAIL_CFG: deployment/observability/promtail/promtail-config.yml
+  ALERTS_CFG: deployment/observability/prometheus/alerts.yml
 
 jobs:
   # ── Job 1: Validate YAML structure of Loki & Promtail configs ─────────────
@@ -21,55 +32,55 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install yq
+      - name: Install pinned yq
         run: |
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
+            -o /tmp/yq
+          chmod +x /tmp/yq
+          sudo mv /tmp/yq /usr/local/bin/yq
+          yq --version
 
-      - name: Check loki-config.yml is valid YAML
-        run: yq e '.' deployment/observability/loki/loki-config.yml > /dev/null
-
-      - name: Check promtail-config.yml is valid YAML
-        run: yq e '.' deployment/observability/promtail/promtail-config.yml > /dev/null
+      - name: Check loki-config.yml and promtail-config.yml are valid YAML
+        run: |
+          yq e '.' "${LOKI_CFG}" > /dev/null
+          yq e '.' "${PROMTAIL_CFG}" > /dev/null
 
       - name: Verify retention_enabled is true in loki-config
         run: |
-          ENABLED=$(yq e '.compactor.retention_enabled' deployment/observability/loki/loki-config.yml)
+          ENABLED=$(yq e '.compactor.retention_enabled // ""' "${LOKI_CFG}")
           if [[ "${ENABLED}" != "true" ]]; then
-            echo "❌  compactor.retention_enabled must be 'true' in loki-config.yml" >&2
+            echo "❌  compactor.retention_enabled must be 'true' in ${LOKI_CFG}" >&2
             exit 1
           fi
           echo "✅  compactor.retention_enabled = true"
 
       - name: Verify retention_period is set in limits_config
         run: |
-          PERIOD=$(yq e '.limits_config.retention_period' deployment/observability/loki/loki-config.yml)
+          PERIOD=$(yq e '.limits_config.retention_period // ""' "${LOKI_CFG}")
           if [[ -z "${PERIOD}" || "${PERIOD}" == "null" ]]; then
-            echo "❌  limits_config.retention_period must be set in loki-config.yml" >&2
+            echo "❌  limits_config.retention_period must be set in ${LOKI_CFG}" >&2
             exit 1
           fi
           echo "✅  limits_config.retention_period = ${PERIOD}"
 
       - name: Verify per_stream_retention rules exist
         run: |
-          COUNT=$(yq e '.per_stream_retention | length' deployment/observability/loki/loki-config.yml)
-          if [[ "${COUNT}" -lt 1 ]]; then
-            echo "❌  At least one per_stream_retention rule is required in loki-config.yml" >&2
+          COUNT=$(yq e '.per_stream_retention | length // 0' "${LOKI_CFG}")
+          if [[ ! "${COUNT}" =~ ^[0-9]+$ || "${COUNT}" -lt 1 ]]; then
+            echo "❌  At least one per_stream_retention rule is required in ${LOKI_CFG}" >&2
             exit 1
           fi
           echo "✅  ${COUNT} per_stream_retention rule(s) present"
 
       - name: Check Promtail level label is extracted
         run: |
-          # The 'level' label must be present in the backend pipeline labels section
-          # so that per-stream retention selectors in Loki work correctly.
-          LEVEL_LABEL=$(yq e '.scrape_configs[] | select(.job_name == "backend-logs") | .pipeline_stages[] | .labels.level' deployment/observability/promtail/promtail-config.yml | grep -v 'null' | head -1)
+          LEVEL_LABEL=$(yq e '[.scrape_configs[] | select(.job_name == "backend-logs") | .pipeline_stages[]?.labels.level | select(. != null and . != "")] | .[0] // ""' "${PROMTAIL_CFG}")
           if [[ -z "${LEVEL_LABEL}" ]]; then
             echo "❌  Promtail backend-logs pipeline must promote 'level' as a label" >&2
             exit 1
           fi
-          echo "✅  Promtail promotes 'level' label for backend-logs"
+          echo "✅  Promtail promotes 'level' label for backend-logs (${LEVEL_LABEL})"
 
   # ── Job 2: Validate Prometheus alert rules YAML ────────────────────────────
   validate-alerts:
@@ -78,25 +89,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install yq
+      - name: Install pinned yq
         run: |
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/latest/download/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          curl -fsSL --retry 3 --retry-delay 2 \
+            "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_amd64" \
+            -o /tmp/yq
+          chmod +x /tmp/yq
+          sudo mv /tmp/yq /usr/local/bin/yq
 
       - name: Check alerts.yml is valid YAML
-        run: yq e '.' deployment/observability/prometheus/alerts.yml > /dev/null
+        run: yq e '.' "${ALERTS_CFG}" > /dev/null
 
       - name: Verify Loki compactor alert is present
         run: |
-          ALERT=$(yq e '.groups[] | select(.name == "loki-retention") | .rules[] | select(.alert == "LokiCompactorNotRunning") | .alert' deployment/observability/prometheus/alerts.yml)
+          ALERT=$(yq e '[.groups[] | select(.name == "loki-retention") | .rules[]? | select(.alert == "LokiCompactorNotRunning") | .alert] | .[0] // ""' "${ALERTS_CFG}")
           if [[ -z "${ALERT}" ]]; then
-            echo "❌  LokiCompactorNotRunning alert rule is missing from alerts.yml" >&2
+            echo "❌  LokiCompactorNotRunning alert rule is missing from ${ALERTS_CFG}" >&2
             exit 1
           fi
           echo "✅  LokiCompactorNotRunning alert rule present"
 
-  # ── Job 3: Dry-run the retention-check script (offline mode) ───────────────
+  # ── Job 3: Lint and offline dry-run retention-check script ───────────────
   lint-retention-script:
     name: Lint loki-retention-check.sh
     runs-on: ubuntu-latest
@@ -104,17 +117,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install shellcheck
-        run: sudo apt-get install -y shellcheck
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends shellcheck
 
       - name: Shellcheck retention script
-        run: shellcheck scripts/loki-retention-check.sh
+        run: shellcheck -x scripts/loki-retention-check.sh
 
       - name: Ensure script is executable (chmod check)
         run: |
           if [[ ! -x scripts/loki-retention-check.sh ]]; then
-            echo "⚠️  scripts/loki-retention-check.sh is not executable – fixing..."
-            chmod +x scripts/loki-retention-check.sh
-            echo "Set executable bit.  Please commit: git add scripts/loki-retention-check.sh"
+            echo "❌  scripts/loki-retention-check.sh is not executable. Run: chmod +x scripts/loki-retention-check.sh" >&2
             exit 1
           fi
           echo "✅  Script is executable"
