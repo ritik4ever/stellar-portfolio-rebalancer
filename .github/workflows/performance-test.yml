@@ -59,7 +59,7 @@ jobs:
           # Set minimal environment for backend startup
           export NODE_ENV=test
           export PORT=3000
-          export DATABASE_URL="sqlite::memory:"
+          export DB_PATH=":memory:"
           export REDIS_URL="redis://localhost:6379"
           export JWT_SECRET="test-secret-key-for-performance-testing"
           export STELLAR_NETWORK=testnet
@@ -69,16 +69,18 @@ jobs:
           export DEMO_MODE="true"
           export ALLOW_DEMO_BALANCE_FALLBACK="true"
           export CORS_ORIGINS="http://localhost:3000,http://localhost:5173"
-          export LOG_LEVEL="warn"
-          export ENABLE_STARTUP_SELF_TEST="false"
+          # Redis is intentionally not provisioned in this test.
+          export QUEUE_STARTUP_RETRIES="1"
+          export QUEUE_STARTUP_INITIAL_DELAY_MS="0"
+          export LOG_LEVEL="info"
 
           # Start backend with clinic.js doctor (it will monitor for 5+ minutes)
-          timeout 400 clinic doctor --collect-only -- node --import ./dist/observability/register-tracing.js --import ./dist/observability/apm-register.js dist/index.js &
+          timeout 450 clinic doctor --collect-only -- node --import ./dist/observability/register-tracing.js --import ./dist/observability/apm-register.js dist/index.js &
           BACKEND_PID=$!
 
           # Wait for backend to start
           ok=0
-          for i in $(seq 1 30); do
+          for i in $(seq 1 45); do
             if curl -sf http://localhost:3000/health > /dev/null; then
               ok=1
               break
