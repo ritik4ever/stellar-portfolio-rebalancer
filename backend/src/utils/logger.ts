@@ -15,7 +15,17 @@ const baseLogger = pino({
     formatters: {
         level: (label) => ({ level: label }),
     },
-    mixin() {
+    mixin(mergeObject?: unknown) {
+        // Reconciliation outcome records already contain a redacted
+        // `correlationRef`; suppress raw request/correlation mixin fields to
+        // avoid leaking context identifiers alongside the redacted reference.
+        if (
+            typeof mergeObject === 'object' &&
+            mergeObject !== null &&
+            (mergeObject as { event?: unknown }).event === 'asset_registry_reconciliation'
+        ) {
+            return {}
+        }
         const requestId = getRequestId()
         const correlationId = getCorrelationId()
         const ctxTraceId = getTraceId()
