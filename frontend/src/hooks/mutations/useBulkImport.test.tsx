@@ -57,6 +57,24 @@ describe('parseBulkImportFailure', () => {
     expect(parsed.totalRows).toBe(2)
     expect(parsed.validRows).toBe(1)
   })
+
+  it('reads row counts from an API envelope with meta under error', () => {
+    const parsed = parseBulkImportFailure({
+      success: false,
+      data: null,
+      error: {
+        error: 'VALIDATION_ERROR',
+        message: 'Bulk import validation failed',
+        errors: [{ row: 0, field: 'allocation_pct', message: 'Allocations must sum to 100%' }],
+        meta: { totalRows: 4, validRows: 3 },
+      },
+    })
+
+    expect(parsed.message).toContain('validation failed')
+    expect(parsed.rowErrors).toHaveLength(1)
+    expect(parsed.totalRows).toBe(4)
+    expect(parsed.validRows).toBe(3)
+  })
 })
 
 describe('useBulkImport', () => {

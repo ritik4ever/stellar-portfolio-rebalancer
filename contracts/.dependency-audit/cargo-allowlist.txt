@@ -1,0 +1,4 @@
+# Transitive dependencies of soroban-sdk v28 / soroban-env-host v28.0.2.
+# No compatible patched release is available without a framework upgrade.
+RUSTSEC-2026-0387
+RUSTSEC-2026-0620

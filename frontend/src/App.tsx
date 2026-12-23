@@ -62,6 +62,12 @@ function App() {
         if (typeof window !== 'undefined' && window.location.pathname === '/status') {
             return 'status'
         }
+        if (typeof window !== 'undefined' && window.location.pathname === '/compare') {
+            return 'compare'
+        }
+        if (typeof window !== 'undefined' && window.location.pathname === '/settings') {
+            return 'settings'
+        }
         return 'landing'
     })
     const [publicKey, setPublicKey] = useState<string | null>(null)
