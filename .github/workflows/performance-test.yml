@@ -67,14 +67,14 @@ jobs:
           export ENABLE_STARTUP_SELF_TEST="false"
 
           # Start backend with clinic.js doctor (it will monitor for 5+ minutes)
-          timeout 400 clinic doctor --collect-only -- npm start &
+          timeout 400 clinic doctor --collect-only -- node --import ./dist/observability/register-tracing.js --import ./dist/observability/apm-register.js dist/index.js &
           BACKEND_PID=$!
 
           # Wait for backend to start
           sleep 5
 
           # Run load test for 5 minutes
-          BACKEND_URL="http://localhost:3000" timeout 320 node ./scripts/load-test.mjs
+          BACKEND_URL="http://localhost:3000" timeout 340 node ./scripts/load-test.mjs
           LOAD_TEST_EXIT=$?
 
           # Wait for clinic to finish collecting data
