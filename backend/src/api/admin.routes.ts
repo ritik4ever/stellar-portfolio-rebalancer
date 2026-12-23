@@ -11,7 +11,8 @@ import {
   MIN_ANALYTICS_COMPACTION_RECENT_DAYS,
   MAX_ANALYTICS_COMPACTION_RECENT_DAYS,
 } from '../config/analyticsCompactionConfig.js'
-import { issuerMetadataService } from '../services/issuerMetadataService.js'
+import { StrKey } from '@stellar/stellar-sdk'
+import { issuerMetadataService, IssuerMetadataValidationError } from '../services/issuerMetadataService.js'
 import {
   MAX_VOLATILITY_THRESHOLD_PCT,
   MIN_VOLATILITY_THRESHOLD_PCT,
@@ -251,9 +252,9 @@ adminRouter.get('/audit-log', requireAdmin, async (req: Request, res: Response) 
 
 adminRouter.get('/issuer-metadata/:issuer', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const issuer = req.params.issuer
-    if (!issuer) {
-      return fail(res, 400, 'VALIDATION_ERROR', 'issuer account is required')
+    const issuer = typeof req.params.issuer === 'string' ? req.params.issuer.trim() : ''
+    if (!issuer || !StrKey.isValidEd25519PublicKey(issuer)) {
+      return fail(res, 400, 'VALIDATION_ERROR', 'issuer account must be a valid Stellar Ed25519 public key (G...)')
     }
     const result = await issuerMetadataService.getMetadataWithStatus(issuer)
     if (!result) {
@@ -275,9 +276,9 @@ adminRouter.get('/issuer-metadata/:issuer', requireAdmin, async (req: Request, r
 
 adminRouter.post('/issuer-metadata/:issuer/refresh', requireAdmin, async (req: Request, res: Response) => {
   try {
-    const issuer = req.params.issuer
-    if (!issuer) {
-      return fail(res, 400, 'VALIDATION_ERROR', 'issuer account is required')
+    const issuer = typeof req.params.issuer === 'string' ? req.params.issuer.trim() : ''
+    if (!issuer || !StrKey.isValidEd25519PublicKey(issuer)) {
+      return fail(res, 400, 'VALIDATION_ERROR', 'issuer account must be a valid Stellar Ed25519 public key (G...)')
     }
     const actor = req.adminPublicKey ?? 'unknown'
     logger.info('[ADMIN] Issuer metadata refresh requested', { issuer, adminPublicKey: actor })
@@ -298,6 +299,10 @@ adminRouter.post('/issuer-metadata/:issuer/refresh', requireAdmin, async (req: R
       data: result.data
     })
   } catch (error) {
+    if (error instanceof IssuerMetadataValidationError) {
+      logger.warn('[ADMIN] Issuer metadata refresh rejected invalid input', { error: getErrorMessage(error) })
+      return fail(res, 400, 'VALIDATION_ERROR', getErrorMessage(error))
+    }
     logger.warn('[ADMIN] Issuer metadata refresh failed', { error: getErrorMessage(error), issuer: req.params.issuer })
     return fail(res, 502, 'UPSTREAM_ERROR', `Failed to refresh issuer metadata: ${getErrorMessage(error)}`)
   }
