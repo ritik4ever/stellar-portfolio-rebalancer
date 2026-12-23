@@ -450,6 +450,19 @@ Significant system actions (e.g., portfolio creations, configuration changes) ar
 
 Circuit breaker, cooldown, and concentration-limit decisions are logged as `[GUARDRAIL] <guardrail> <outcome>`. Each line has a `source`, a `reasonCode`, and diagnostic context. The `outcome` field (`allowed`, `delayed`, or `blocked`) tells operators whether work went ahead, was held back for now, or needs action. See [GUARDRAIL_OUTCOMES.md](GUARDRAIL_OUTCOMES.md) for the reason codes, the cooldown boundary contract, and example queries.
 
+### Asset registry reconciliation outcomes
+
+Asset registry reconciliation events (add, verification submit/approve/reject, source refresh, and portfolio-load checks) are logged as `[ASSET-REGISTRY] reconciliation <outcome>` where `outcome` is `success`, `rejected`, or `delisted`. Each entry includes:
+
+- `domain`: `asset_registry`
+- `source`: operation source (e.g. `portfolio_import`, `registry_add`, `verification_submit`, `verification_decision`, `source_refresh`)
+- `reasonCode`: bounded diagnostic reason (`RECONCILED`, `ASSET_ADDED`, `ASSET_REFRESHED`, `VERIFICATION_SUBMITTED`, `VERIFICATION_APPROVED`, `VERIFICATION_REJECTED`, `ASSET_UNKNOWN`, `ASSET_DISABLED`, `ASSET_QUARANTINED`, `ASSET_VALIDATION_FAILED`, `ASSET_CONFLICT`, `ASSET_REFRESH_FAILED`, `ASSET_DELISTED_DURING_LOAD`)
+- `canonicalCode`: normalized uppercase asset symbol
+- `issuerIdentity` & `issuerType`: classic issuer public key (`G...`), Soroban contract address (`C...`), `native`, or `unknown` (passed through `redactString` so accidental secret keys are always masked)
+- `correlationRef`: redacted SHA-256 reference (`corr-<8-hex>`) derived from the request/caller correlation ID, or `none` when no context is active
+
+See [asset-verification.md](../backend/docs/asset-verification.md) for issuer verification states and reconciliation tracing details.
+
 ### Redaction
 
 For security and compliance, sensitive fields in log payloads (like passwords, tokens, or PII) are automatically redacted before the log is printed.

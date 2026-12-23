@@ -332,22 +332,30 @@ export async function* parseCsvStream(
   }
 }
 
-async function validateAssetCodes(assets: string[]): Promise<{ valid: Set<string>; errors: BulkImportRowError[] }> {
+async function validateAssetCodes(
+  assets: string[],
+  knownListedSymbols?: Set<string>,
+): Promise<{ valid: Set<string>; errors: BulkImportRowError[] }> {
   // Validate against asset registry
   const valid = new Set<string>()
   const errors: BulkImportRowError[] = []
 
   // Asset codes in this project likely match registry symbols.
-  // We'll use assetRegistryService.getBySymbol.
+  // We'll use assetRegistryService.reconcileForPortfolioLoad to trace outcomes.
   for (const asset of assets) {
     const sym = normalizeAssetCode(asset)
-    const rec = assetRegistryService.getBySymbol(sym)
-    if (!rec) {
-      errors.push({ row: 0, field: 'asset', message: `Invalid or unknown asset code: ${sym}` })
-    } else if (!rec.enabled) {
-      errors.push({ row: 0, field: 'asset', message: `Asset is disabled: ${sym}` })
-    } else if (rec.isQuarantined) {
-      errors.push({ row: 0, field: 'asset', message: `Asset is quarantined: ${sym}` })
+    const { outcome, asset: rec } = assetRegistryService.reconcileForPortfolioLoad(sym, {
+      source: 'portfolio_import',
+      previouslyListed: knownListedSymbols?.has(sym) ?? false,
+    })
+    if (outcome !== 'success') {
+      if (!rec) {
+        errors.push({ row: 0, field: 'asset', message: `Invalid or unknown asset code: ${sym}` })
+      } else if (!rec.enabled) {
+        errors.push({ row: 0, field: 'asset', message: `Asset is disabled: ${sym}` })
+      } else if (rec.isQuarantined) {
+        errors.push({ row: 0, field: 'asset', message: `Asset is quarantined: ${sym}` })
+      }
     } else {
       valid.add(sym)
     }
@@ -359,6 +367,7 @@ async function validateAssetCodes(assets: string[]): Promise<{ valid: Set<string
 export async function validateAndBuildAllocations(params: {
   rows: AllocationInputRow[]
   initialRowErrors: BulkImportRowError[]
+  knownListedSymbols?: Set<string>
 }): Promise<BulkImportValidationError | { allocations: Record<string, number> }> {
   const { rows, initialRowErrors } = params
 
@@ -427,7 +436,7 @@ export async function validateAndBuildAllocations(params: {
     })
   }
 
-  const assetValidation = await validateAssetCodes(distinctAssets)
+  const assetValidation = await validateAssetCodes(distinctAssets, params.knownListedSymbols)
   // If validateAssetCodes errors have row=0, attach to the first occurrence for better frontend detail.
   const firstRowForAsset = (asset: string): number => {
     // best-effort: find from first valid rows

@@ -17,6 +17,19 @@ vi.mock('../services/assetRegistryService.js', () => ({
       }
       return registry[sym] ?? null
     },
+    reconcileForPortfolioLoad: (sym: string) => {
+      const registry: Record<string, { enabled: boolean; isQuarantined: boolean }> = {
+        XLM: { enabled: true, isQuarantined: false },
+        USDC: { enabled: true, isQuarantined: false },
+        BTC: { enabled: true, isQuarantined: false },
+        ETH: { enabled: true, isQuarantined: false },
+      }
+      const asset = registry[sym]
+      if (!asset) return { outcome: 'rejected', reasonCode: 'ASSET_UNKNOWN', asset: undefined }
+      if (!asset.enabled) return { outcome: 'rejected', reasonCode: 'ASSET_DISABLED', asset }
+      if (asset.isQuarantined) return { outcome: 'rejected', reasonCode: 'ASSET_QUARANTINED', asset }
+      return { outcome: 'success', reasonCode: 'RECONCILED', asset }
+    },
   },
 }))
 
