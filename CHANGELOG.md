@@ -122,6 +122,8 @@ Release changelog entries are generated into these sections:
 
 ## [Unreleased]
 
+- Discard stale asset-source refresh responses after issuer, source, or registry policy changes; preserve delisting and quarantine decisions (#2472).
+
 - Commit Reflector quotes and asset freshness together and preserve accepted quote ledgers on cached reads (#2027).
 - Capture a stable quote snapshot per rebalance plan and return zero trades when every asset is within the configured threshold (#2042, #2044).
 

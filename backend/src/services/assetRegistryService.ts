@@ -295,10 +295,22 @@ export const assetRegistryService = {
     },
 
     async refreshAssetSource(symbol: string): Promise<boolean> {
-        const asset = databaseService.getAssetBySymbol(symbol)
+        let asset = databaseService.getAssetBySymbol(symbol)
         if (!asset) {
             logger.error(`[ASSET-REGISTRY] Cannot refresh non-existent asset: ${symbol}`)
             return false
+        }
+
+        // Apply an already-due automatic quarantine before capturing the
+        // network request's state. A concurrent list() then has nothing to
+        // mutate, while later administrative changes still invalidate the CAS.
+        // Never relax/reload the expected state after receiving a response.
+        if (!asset.isQuarantined && this.isAssetQuarantineExpired(asset.lastRefreshedAt)) {
+            if (!databaseService.setAssetFreshnessIfUnchanged(
+                asset, asset.lastRefreshedAt ?? new Date(0).toISOString(), true,
+            )) return false
+            asset = databaseService.getAssetBySymbol(symbol)
+            if (!asset) return false
         }
 
         try {
@@ -331,7 +343,12 @@ export const assetRegistryService = {
                 }
             }
 
-            databaseService.setAssetFreshness(symbol, new Date().toISOString(), false)
+            // The network response belongs to this captured issuer/source. A
+            // concurrent removal, replacement or policy change invalidates it.
+            if (!databaseService.setAssetFreshnessIfUnchanged(asset, new Date().toISOString(), false)) {
+                logger.warn(`[ASSET-REGISTRY] Discarding stale refresh for changed asset: ${symbol}`)
+                return false
+            }
             logger.info(`[ASSET-REGISTRY] Successfully refreshed source for asset: ${symbol}`)
             return true
         } catch (error) {
@@ -343,7 +360,7 @@ export const assetRegistryService = {
 
             if (isQuarantineExpired) {
                 logger.warn(`[ASSET-REGISTRY] Quarantining asset ${symbol} due to failed refresh and expired freshness policy.`)
-                databaseService.setAssetFreshness(symbol, lastRefreshed ?? new Date(0).toISOString(), true)
+                databaseService.setAssetFreshnessIfUnchanged(asset, lastRefreshed ?? new Date(0).toISOString(), true)
             }
 
             return false
