@@ -59,18 +59,24 @@ describe('Rebalance Job Queue – Integration Tests', () => {
   let queue: any;
   let dlq: any;
   let worker: any;
+  let previousRedisUrl: string | undefined;
 
   beforeAll(async () => {
-    // Start in-memory Redis server with generous timeout for CI binary download
+    previousRedisUrl = process.env.REDIS_URL;
+    if (process.env.REDIS_URL) return;
+    // CI publishes its Redis service on port 6380 so unrelated tests that
+    // assume no Redis on the default port keep their fallback behavior.
+    if (process.env.CI) {
+      process.env.REDIS_URL = 'redis://localhost:6380';
+      return;
+    }
     try {
       redisServer = await RedisMemoryServer.create();
       const host = await redisServer.getHost();
       const port = await redisServer.getPort();
       process.env.REDIS_URL = `redis://${host}:${port}`;
     } catch (err) {
-      if (!process.env.REDIS_URL) {
-        process.env.REDIS_URL = 'redis://127.0.0.1:6379';
-      }
+      process.env.REDIS_URL = 'redis://127.0.0.1:6379';
     }
   }, 120000);
 
@@ -80,6 +86,11 @@ describe('Rebalance Job Queue – Integration Tests', () => {
       try {
         await redisServer.stop();
       } catch {}
+    }
+    if (previousRedisUrl === undefined) {
+      delete process.env.REDIS_URL;
+    } else {
+      process.env.REDIS_URL = previousRedisUrl;
     }
   }, 30000);
 

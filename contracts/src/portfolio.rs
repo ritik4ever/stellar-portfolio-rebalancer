@@ -142,12 +142,24 @@ pub fn build_rebalance_preview(
     portfolio: &Portfolio,
     reflector_client: &crate::reflector::ReflectorClient,
 ) -> Result<RebalancePreview, Error> {
+    build_rebalance_preview_with_quotes(env, portfolio, reflector_client)
+        .map(|(preview, _)| preview)
+}
+
+/// Builds the rebalance preview and returns the validated quotes accepted for
+/// each target-allocation asset.
+pub fn build_rebalance_preview_with_quotes(
+    env: &Env,
+    portfolio: &Portfolio,
+    reflector_client: &crate::reflector::ReflectorClient,
+) -> Result<(RebalancePreview, Map<Address, crate::reflector::PriceData>), Error> {
     let current_time = env.ledger().timestamp();
     let mut candidate_trades = Map::new(env);
     let mut skipped_assets = Vec::new(env);
     let mut skip_reasons = Map::new(env);
     let mut threshold_decisions = Map::new(env);
     let mut rebalance_needed = false;
+    let mut accepted_quotes: Map<Address, crate::reflector::PriceData> = Map::new(env);
 
     let total_value = match calculate_portfolio_value(
         env,
@@ -157,14 +169,17 @@ pub fn build_rebalance_preview(
     ) {
         Ok(value) if value > 0 => value,
         Ok(_) => {
-            return Ok(RebalancePreview {
-                candidate_trades,
-                skipped_assets,
-                skip_reasons,
-                threshold_decisions,
-                rebalance_needed: false,
-                total_value: 0,
-            });
+            return Ok((
+                RebalancePreview {
+                    candidate_trades,
+                    skipped_assets,
+                    skip_reasons,
+                    threshold_decisions,
+                    rebalance_needed: false,
+                    total_value: 0,
+                },
+                accepted_quotes,
+            ));
         }
         Err(error) => return Err(error),
     };
@@ -180,6 +195,7 @@ pub fn build_rebalance_preview(
                 continue;
             }
             current_prices.set(asset.clone(), price_data.price);
+            accepted_quotes.set(asset.clone(), price_data);
         } else {
             skipped_assets.push_back(asset.clone());
             skip_reasons.set(asset.clone(), AssetSkipReason::MissingPrice);
@@ -245,14 +261,17 @@ pub fn build_rebalance_preview(
         }
     }
 
-    Ok(RebalancePreview {
-        candidate_trades,
-        skipped_assets,
-        skip_reasons,
-        threshold_decisions,
-        rebalance_needed,
-        total_value,
-    })
+    Ok((
+        RebalancePreview {
+            candidate_trades,
+            skipped_assets,
+            skip_reasons,
+            threshold_decisions,
+            rebalance_needed,
+            total_value,
+        },
+        accepted_quotes,
+    ))
 }
 
 pub fn asset_decimals_for(portfolio: &Portfolio, asset: Address) -> u32 {
@@ -440,6 +459,7 @@ mod rebalance_event_tests {
     #[test]
     fn committed_event_contains_portfolio_and_signed_trade_amount_once() {
         let env = Env::default();
+        let contract_id = env.register_contract(None, crate::PortfolioRebalancer);
         let asset = Address::generate(&env);
         let mut trades = Map::new(&env);
         trades.set(asset.clone(), -25i128);
@@ -467,8 +487,8 @@ mod rebalance_event_tests {
             TryFromVal::try_from_val(&env, &Val::try_from_val(&env, &body.data).unwrap()).unwrap();
         let expected_topics = soroban_sdk::vec![
             &env,
-            Symbol::new(&env, "portfolio").into_val(&env),
-            Symbol::new(&env, "rebalance_committed").into_val(&env),
+            Symbol::new(&env, "portfolio"),
+            Symbol::new(&env, "rebalance_committed"),
         ];
 
         assert_eq!(topics, expected_topics);

@@ -197,8 +197,8 @@ const AssetSelector: React.FC<AssetSelectorProps> = ({
                         <>
                             <div className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold text-white ${
                                 selectedAsset.type === 'native' 
-                                    ? 'bg-blue-500' 
-                                    : 'bg-purple-500'
+                                    ? 'bg-blue-600' 
+                                    : 'bg-purple-600'
                             }`}>
                                 {selectedAsset.symbol.slice(0, 2)}
                             </div>
@@ -269,8 +269,8 @@ const AssetSelector: React.FC<AssetSelectorProps> = ({
                                     {/* Asset Icon */}
                                     <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold text-white flex-shrink-0 ${
                                         asset.type === 'native' 
-                                            ? 'bg-blue-500' 
-                                            : 'bg-purple-500'
+                                            ? 'bg-blue-600' 
+                                            : 'bg-purple-600'
                                     }`}>
                                         {asset.symbol.slice(0, 2)}
                                     </div>

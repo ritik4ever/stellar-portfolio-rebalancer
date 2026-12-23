@@ -6,6 +6,7 @@ import { portfolioStorage } from '../services/portfolioStorage.js'
 import { logger } from '../utils/logger.js'
 import { ok, fail } from '../utils/apiResponse.js'
 import { buildAllocationsFromAnyPayload } from '../services/portfolioImportService.js'
+import { requireJwtWhenEnabled } from '../middleware/requireJwt.js'
 
 import { failValidation } from './bulkImportValidation.js'
 
@@ -22,8 +23,15 @@ export const portfolioImportRouter = Router()
 //
 // CSV examples (headers required):
 //   asset,allocation_pct\nUSDC,50\nXLM,50
-portfolioImportRouter.post('/', async (req: Request, res: Response) => {
+portfolioImportRouter.post('/', requireJwtWhenEnabled, async (req: Request, res: Response) => {
   try {
+    // Enforce account authority before processing or mutating any portfolio state.
+    const authenticatedAddress = req.user?.address
+    const bodyUserAddress = typeof req.body?.userAddress === 'string' ? req.body.userAddress.trim() : undefined
+    if (authenticatedAddress && bodyUserAddress && bodyUserAddress !== authenticatedAddress) {
+      return fail(res, 403, 'FORBIDDEN', 'You can only import portfolios for your own account')
+    }
+
     // Determine content-type + body type.
     const contentType = (req.headers['content-type'] ?? '').toString()
 
@@ -45,9 +53,8 @@ portfolioImportRouter.post('/', async (req: Request, res: Response) => {
     // Create new portfolio.
     // Task spec: endpoint creates a new portfolio from imported allocations.
     // For threshold/slippage/strategy, reuse existing createPortfolio defaults.
-    // If auth is enabled, require req.user.
-    const userAddress = (req.user as any)?.address ?? (req.body?.userAddress as string | undefined)
-    if (!userAddress || typeof userAddress !== 'string' || userAddress.trim().length === 0) {
+    const userAddress = authenticatedAddress ?? bodyUserAddress
+    if (!userAddress || userAddress.length === 0) {
       return fail(res, 400, 'VALIDATION_ERROR', 'userAddress is required')
     }
 
@@ -67,7 +74,7 @@ portfolioImportRouter.post('/', async (req: Request, res: Response) => {
       typeof req.body?.description === 'string' ? req.body.description : undefined
     )
 
-    return ok(res, { portfolioId, status: 'created' }, { status: 201 })
+    return ok(res, { portfolioId, status: 'created', allocations: parsedAllocations }, { status: 201 })
   } catch (error) {
     logger.error('[ERROR] Bulk portfolio import failed', { error })
     const msg = process.env.NODE_ENV === 'test' ? (error instanceof Error ? error.message : String(error)) : 'Bulk import failed'

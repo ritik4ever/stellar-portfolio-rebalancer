@@ -67,7 +67,7 @@ export default function BackendCapabilitiesBanner({ belowRealtimeBar = false }: 
     if (loadError && stableNotices.length === 0) {
         return (
             <div
-                className={`fixed left-0 right-0 z-[38] border-b border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 ${positionClass}`}
+                className={`pointer-events-none fixed left-0 right-0 z-[38] border-b border-slate-200 bg-slate-50 px-4 py-2 text-sm text-slate-700 shadow-sm dark:border-slate-700 dark:bg-slate-900/80 dark:text-slate-200 ${positionClass}`}
                 role="status"
                 aria-live="polite"
             >
@@ -90,7 +90,7 @@ export default function BackendCapabilitiesBanner({ belowRealtimeBar = false }: 
 
     return (
         <div
-            className={`fixed left-0 right-0 z-[38] border-b shadow-sm ${positionClass} ${
+            className={`pointer-events-none fixed left-0 right-0 z-[38] border-b shadow-sm ${positionClass} ${
                 hasLimited
                     ? 'border-amber-200/80 bg-amber-50/95 text-amber-950 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100'
                     : 'border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-600 dark:bg-slate-900/85 dark:text-slate-100'
@@ -123,7 +123,7 @@ export default function BackendCapabilitiesBanner({ belowRealtimeBar = false }: 
                                                 href={hint.href}
                                                 target="_blank"
                                                 rel="noopener noreferrer"
-                                                className="inline-flex items-center gap-0.5 underline underline-offset-2 hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-current"
+                                                className="pointer-events-auto inline-flex items-center gap-0.5 underline underline-offset-2 hover:opacity-80 focus:outline-none focus-visible:ring-2 focus-visible:ring-current"
                                             >
                                                 {hint.label}
                                                 <ExternalLink className="h-3 w-3" aria-hidden />

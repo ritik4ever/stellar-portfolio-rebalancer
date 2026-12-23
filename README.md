@@ -42,6 +42,9 @@ It helps users maintain optimal asset allocation through automated rebalancing t
 * **Demo Mode** – $10,000 simulated portfolio for testing.
 * **Trust & Transparency** – Landing page summarizes architecture, risk controls, and observability; legal documents show a fixed version and effective date.
 * **Rate-Limit Telemetry Scope (SPR-2026-399/400)** – Burst diagnostics will trace success, rejection, and upstream 429 outcomes with window, policy, retry signal, and a redacted correlation ID, with tests for threshold crossings and duplicate effects.
+* **Contract Diagnostics Cache (SPR-2026-404/405)** – Diagnostics currently run per request with 5s Horizon health and contract-call timeouts; cache outcomes must record success, rejection, and RPC timeout with checked network, contract ID, result age, and a redacted correlation ID, with no duplicate effects.
+* **Public Share Image Boundary (SPR-2026-406/407)** – `GET /portfolio/share/:hash/og.png` renders a 1200x630 PNG from the masked `publicShare.ts` view only; private balances must stay excluded, and screenshot render timeouts need bounded retry or an explicit unknown state without duplicating writes or transfers.
+* **Verification Surface** – Exercise admin-gated `/contract/diagnostics` and the public OG route with testnet or mocks, asserting checked network, contract ID, result age, and shared fields only with a bounded error and no credential exposure.
 * **Contract Diagnostics Scope (SPR-2026-401/403)** – Cache boundaries must preserve checked network, contract ID, and result age when a contract ID changes, including bounded RPC refresh and authorization checks.
 * **Safe Verification** – These observability changes use testnet or mocks, leave unrelated rate-limit and rebalance behavior unchanged, and avoid exposing credentials in logs or responses.
 
@@ -163,11 +166,9 @@ SMTP_FROM=your-email@gmail.com
 Other supported providers include SendGrid, Mailgun, and AWS SES.
 
 Test Notifications:
-
-Bash
-
-  -H "Content-Type: application/json" \
-  -d '{"userId": "YOUR_STELLAR_ADDRESS", "eventType": "rebalance"}'
+```bash
+curl -X POST http://localhost:3001/api/v1/notifications/test -H "Content-Type: application/json" -d '{"userId": "YOUR_STELLAR_ADDRESS"}'
+```
 
 Development
 Start your local development servers:

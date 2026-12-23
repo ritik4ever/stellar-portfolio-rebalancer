@@ -38,11 +38,13 @@ export function normalizeScaledQuote(raw: string | number | bigint, decimals: nu
     }
     const price = Number(`${units}e-${decimals}`)
 
-    const [coefficient, exponent] = price.toExponential().split('e')
-    const significantDigits = coefficient.replace('.', '')
-    const zeroCount = Number(exponent) + decimals - significantDigits.length + 1
-    if (zeroCount < 0 || significantDigits + '0'.repeat(zeroCount) !== units) {
-        throw new RangeError('Reflector price loses integer units')
+    if (decimals !== 0) {
+        const [coefficient, exponent] = price.toExponential().split('e')
+        const significantDigits = coefficient.replace('.', '')
+        const zeroCount = Number(exponent) + decimals - significantDigits.length + 1
+        if (zeroCount < 0 || significantDigits + '0'.repeat(zeroCount) !== units) {
+            throw new RangeError('Reflector price loses integer units')
+        }
     }
 
     return { price, units, decimals }

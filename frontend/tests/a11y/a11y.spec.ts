@@ -27,6 +27,8 @@ test.describe('Accessibility scans', () => {
   for (const route of MAIN_PAGES) {
     test(`/${route === '/' ? 'landing' : route.replace(/\//g, '-').replace(/^-/, '')} has no critical or serious a11y violations`, async ({ page }) => {
       await page.goto(route, { waitUntil: 'networkidle' });
+      // Let entrance animations finish so axe measures final colors, not mid-fade blends.
+      await page.waitForTimeout(1500);
 
       const results = await new AxeBuilder({ page })
         .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
