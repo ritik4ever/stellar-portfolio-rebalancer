@@ -61,6 +61,12 @@ pub fn get_stop_loss(
         .get(&DataKey::StopLoss(portfolio_id, asset))
 }
 
+/// Collect stop-loss triggers for `portfolio_id`.
+///
+/// Iterates target allocations in ascending asset-address order and accepts
+/// only positive, fresh quotes (age <= `REFLECTOR_PRICE_MAX_AGE_SECONDS`).
+/// Stale or non-positive quotes are ignored so a stale quote delivered after
+/// a fresh one cannot trigger an exit.
 pub fn check_stop_losses(
     env: &Env,
     portfolio_id: u64,
@@ -68,12 +74,21 @@ pub fn check_stop_losses(
     reflector_client: &ReflectorClient,
 ) -> Vec<(Address, i128)> {
     let mut triggered: Vec<(Address, i128)> = Vec::new(env);
+    let current_time = env.ledger().timestamp();
 
     for (asset, _) in portfolio.target_allocations.iter() {
         if let Some(stop_loss_price) = get_stop_loss(env, portfolio_id, asset.clone()) {
             if let Some(price_data) =
                 reflector_client.lastprice(&crate::reflector::Asset::Stellar(asset.clone()))
             {
+                if price_data.price <= 0
+                    || price_data.is_stale(
+                        current_time,
+                        crate::reflector::REFLECTOR_PRICE_MAX_AGE_SECONDS,
+                    )
+                {
+                    continue;
+                }
                 if price_data.price < stop_loss_price {
                     triggered.push_back((asset.clone(), price_data.price));
                 }
@@ -134,6 +149,16 @@ pub fn apply_stop_loss_adjustments(
     adjusted
 }
 
+/// Emit a `("stop_loss", "triggered")` event for one committed stop-loss
+/// decision.
+///
+/// Payload: `(portfolio_id: u64, asset: Address, current_price: i128)`.
+///
+/// Ordering and atomicity: emitted once per triggered asset after the outcome
+/// is committed to storage, in the same deterministic ascending asset order
+/// returned by `check_stop_losses`, and before `portfolio.rebalanced` and
+/// `portfolio.rebalance_committed`. Failed or rejected invocations emit no
+/// triggered event.
 pub fn emit_stop_loss_triggered(
     env: &Env,
     portfolio_id: u64,

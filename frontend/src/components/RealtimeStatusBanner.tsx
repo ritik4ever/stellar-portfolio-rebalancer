@@ -8,7 +8,7 @@ const RealtimeStatusBanner: React.FC = () => {
     if (state === 'connected') {
         return (
             <div
-                className="fixed top-3 right-3 z-40 rounded-2xl border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800 shadow-sm dark:border-green-800 dark:bg-green-950/60 dark:text-green-200"
+                className="pointer-events-none fixed top-3 right-3 z-40 rounded-2xl border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800 shadow-sm dark:border-green-800 dark:bg-green-950/60 dark:text-green-200"
                 role="status"
                 aria-live="polite"
                 title="Backend WebSocket is connected; live push updates are active when the server sends them."
@@ -50,7 +50,7 @@ const RealtimeStatusBanner: React.FC = () => {
             : 'bg-white/85 text-amber-900 ring-amber-200 dark:bg-amber-900/40 dark:text-amber-50 dark:ring-amber-700'
 
     return (
-        <div className={`fixed top-3 right-3 z-40 rounded-2xl border px-3 py-2 text-xs shadow-sm ${barClass}`} role="alert" aria-live="assertive">
+        <div className={`pointer-events-none fixed top-3 right-3 z-40 rounded-2xl border px-3 py-2 text-xs shadow-sm ${barClass}`} role="alert" aria-live="assertive">
             <div className="flex items-center gap-2">
                 <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="font-medium">{label}</span>
@@ -60,7 +60,7 @@ const RealtimeStatusBanner: React.FC = () => {
                 <button
                     type="button"
                     onClick={reconnect}
-                    className={`ml-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 ring-1 transition-colors hover:brightness-110 ${buttonClass}`}
+                    className={`pointer-events-auto ml-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 ring-1 transition-colors hover:brightness-110 ${buttonClass}`}
                 >
                     <RefreshCw className="h-3 w-3" />
                     Retry

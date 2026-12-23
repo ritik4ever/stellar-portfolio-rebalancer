@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest'
-import { render, screen, cleanup, fireEvent } from '@testing-library/react'
+import { render, screen, cleanup, fireEvent, within } from '@testing-library/react'
 import { DriftGauge, DriftGaugeGrid, getDriftStatus, describeDriftStatus, type DriftGaugeAsset } from './DriftGauge'
 
 describe('DriftGauge', () => {
@@ -131,8 +131,9 @@ describe('DriftGaugeGrid', () => {
 
   it('renders all assets as individual gauges', () => {
     render(<DriftGaugeGrid assets={sampleAssets} />)
-    expect(screen.getByRole('list')).toBeInTheDocument()
-    expect(screen.getAllByRole('listitem')).toHaveLength(4)
+    const gaugeList = screen.getByRole('list', { name: /drift gauges/i })
+    expect(gaugeList).toBeInTheDocument()
+    expect(within(gaugeList).getAllByRole('listitem')).toHaveLength(4)
   })
 
   it('renders nothing for empty assets', () => {

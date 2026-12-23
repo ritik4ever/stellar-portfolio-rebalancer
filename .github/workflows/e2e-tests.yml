@@ -55,7 +55,7 @@ jobs:
       run: npm run install:all
 
     - name: Install Playwright Browsers
-      run: npx playwright install --with-deps chromium
+      run: npx playwright install --with-deps chromium firefox
       working-directory: ./frontend
 
     - name: Setup Backend Database
@@ -93,7 +93,7 @@ jobs:
       env:
         VITE_API_URL: http://localhost:3001
         VITE_E2E_MOCK_WALLET: 'true'
-      run: npx playwright test
+      run: npx playwright test --project=chromium --project=firefox
       working-directory: ./frontend
 
     - name: Upload Playwright report

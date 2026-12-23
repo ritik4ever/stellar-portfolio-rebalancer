@@ -58,10 +58,16 @@ jobs:
         run: |
           # Set minimal environment for backend startup
           export NODE_ENV=test
+          export PORT=3000
           export DATABASE_URL="sqlite::memory:"
           export REDIS_URL="redis://localhost:6379"
           export JWT_SECRET="test-secret-key-for-performance-testing"
+          export STELLAR_NETWORK=testnet
           export STELLAR_NETWORK_PASSPHRASE="Test SDF Network ; September 2015"
+          export STELLAR_HORIZON_URL="https://horizon-testnet.stellar.org"
+          export STELLAR_CONTRACT_ADDRESS="CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          export DEMO_MODE="true"
+          export ALLOW_DEMO_BALANCE_FALLBACK="true"
           export CORS_ORIGINS="http://localhost:3000,http://localhost:5173"
           export LOG_LEVEL="warn"
           export ENABLE_STARTUP_SELF_TEST="false"
@@ -71,7 +77,18 @@ jobs:
           BACKEND_PID=$!
 
           # Wait for backend to start
-          sleep 5
+          ok=0
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:3000/health > /dev/null; then
+              ok=1
+              break
+            fi
+            sleep 2
+          done
+          if [ "$ok" != 1 ]; then
+            echo "::error::Backend did not become healthy on http://localhost:3000/health"
+            exit 1
+          fi
 
           # Run load test for 5 minutes
           BACKEND_URL="http://localhost:3000" timeout 340 node ./scripts/load-test.mjs
