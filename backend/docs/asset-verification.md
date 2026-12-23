@@ -17,6 +17,13 @@ the workflow report `verified`, preserving existing behaviour.
 
 Only `pending` assets can be decided on; a second decision returns 409.
 
+## Reconciliation invariants
+
+- **One canonical code per registry entry:** registering or submitting an existing symbol with a different issuer returns a conflict (`409` / `AssetRegistryConflictError`) without overwriting the original issuer or scheduling duplicate price-history backfills.
+- **Fail-closed portfolio loading:** if an asset is removed or disabled while a portfolio import is being validated, validation returns an asset error with no partial allocations or duplicate registry mutations.
+
+Covered by `backend/src/test/assetRegistryReconciliationEdgeCases.test.ts` (SPR-2026-355).
+
 ## Endpoints
 
 | Method | Path | Auth | Purpose |
