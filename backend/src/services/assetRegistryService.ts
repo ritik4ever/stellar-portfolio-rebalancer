@@ -295,10 +295,22 @@ export const assetRegistryService = {
     },
 
     async refreshAssetSource(symbol: string): Promise<boolean> {
-        const asset = databaseService.getAssetBySymbol(symbol)
+        let asset = databaseService.getAssetBySymbol(symbol)
         if (!asset) {
             logger.error(`[ASSET-REGISTRY] Cannot refresh non-existent asset: ${symbol}`)
             return false
+        }
+
+        // Apply an already-due automatic quarantine before capturing the
+        // network request's state. A concurrent list() then has nothing to
+        // mutate, while later administrative changes still invalidate the CAS.
+        // Never relax/reload the expected state after receiving a response.
+        if (!asset.isQuarantined && this.isAssetQuarantineExpired(asset.lastRefreshedAt)) {
+            if (!databaseService.setAssetFreshnessIfUnchanged(
+                asset, asset.lastRefreshedAt ?? new Date(0).toISOString(), true,
+            )) return false
+            asset = databaseService.getAssetBySymbol(symbol)
+            if (!asset) return false
         }
 
         try {

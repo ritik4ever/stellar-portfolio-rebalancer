@@ -19,6 +19,11 @@ vi.mock('../services/databaseService.js', () => ({ databaseService: {
         }
     }),
     setAssetFreshnessIfUnchanged: vi.fn((...args: any[]) => state.commit(...args)),
+    listAssets: vi.fn(() => [databaseService.getAssetBySymbol('USD')].filter(Boolean)),
+    setAssetFreshness: vi.fn((symbol: string, timestamp: string, quarantined: boolean) => {
+        state.db.prepare('UPDATE assets SET last_refreshed_at = ?, is_quarantined = ?, updated_at = ? WHERE symbol = ?')
+            .run(timestamp, Number(quarantined), new Date().toISOString(), symbol)
+    }),
 } }))
 vi.mock('../services/issuerMetadataService.js', () => ({ issuerMetadataService: {} }))
 vi.mock('../services/assetRegistryValidation.js', () => ({
@@ -27,6 +32,7 @@ vi.mock('../services/assetRegistryValidation.js', () => ({
 vi.mock('../utils/logger.js', () => ({ logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } }))
 vi.mock('../config/featureFlags.js', () => ({ getFeatureFlags: vi.fn() }))
 import { assetRegistryService } from '../services/assetRegistryService.js'
+import { databaseService } from '../services/databaseService.js'
 
 const old = '2020-01-01T00:00:00.000Z'
 const snapshot = (): AssetDbRecord => ({
@@ -46,9 +52,49 @@ beforeEach(() => {
     state.commit = (expected: AssetDbRecord, timestamp: string, quarantine: boolean) =>
         setAssetFreshnessIfUnchanged(state.db, expected, timestamp, quarantine)
 })
-afterEach(() => { state.db.close(); vi.unstubAllGlobals(); vi.clearAllMocks() })
+afterEach(() => { state.db.close(); vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.clearAllMocks() })
 
 describe('atomic asset freshness reconciliation', () => {
+    it('allows an expired refresh to finish despite a concurrent listing', async () => {
+        let respond!: (value: any) => void
+        vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { respond = resolve })))
+        const pending = assetRegistryService.refreshAssetSource('USD')
+        expect(read().is_quarantined).toBe(1)
+        expect(assetRegistryService.list()).toEqual([])
+        expect(databaseService.setAssetFreshness).not.toHaveBeenCalled()
+        respond({ ok: true, json: async () => ({ 'usd-coin': { usd: 1 } }) })
+        expect(await pending).toBe(true)
+        expect(assetRegistryService.list().map(asset => asset.symbol)).toEqual(['USD'])
+    })
+
+    it('does not quarantine a replacement when the preflight snapshot changes', async () => {
+        state.commit = (expected: AssetDbRecord, timestamp: string, quarantine: boolean) => {
+            state.db.exec("UPDATE assets SET issuer_account = 'issuer-B'")
+            return setAssetFreshnessIfUnchanged(state.db, expected, timestamp, quarantine)
+        }
+        const fetch = vi.fn()
+        vi.stubGlobal('fetch', fetch)
+        expect(await assetRegistryService.refreshAssetSource('USD')).toBe(false)
+        expect(fetch).not.toHaveBeenCalled()
+        expect(read().issuer_account).toBe('issuer-B')
+        expect(read().is_quarantined).toBe(0)
+    })
+
+    it('still fails closed if the expiry threshold is crossed during the fetch', async () => {
+        const now = Date.now()
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+        state.db.prepare('UPDATE assets SET last_refreshed_at = ?').run(new Date(now - 7 * 24 * 60 * 60 * 1000 + 1).toISOString())
+        let respond!: (value: any) => void
+        vi.stubGlobal('fetch', vi.fn(() => new Promise(resolve => { respond = resolve })))
+        const pending = assetRegistryService.refreshAssetSource('USD')
+        clock.mockReturnValue(now + 2)
+        expect(assetRegistryService.list()).toEqual([])
+        const quarantined = read()
+        respond({ ok: true, json: async () => ({ 'usd-coin': { usd: 1 } }) })
+        expect(await pending).toBe(false)
+        expect(read()).toEqual(quarantined)
+    })
+
     it('updates an unchanged identity and clears quarantine on a successful refresh', async () => {
         state.db.exec('UPDATE assets SET is_quarantined = 1')
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: async () => ({ 'usd-coin': { usd: 1 } }) }))
@@ -62,7 +108,7 @@ describe('atomic asset freshness reconciliation', () => {
         ['different contract', "UPDATE assets SET issuer_account = NULL, contract_address = 'contract-B'"],
         ['changed source for the same issuer', "UPDATE assets SET coingecko_id = 'different-source'"],
         ['disabled asset', 'UPDATE assets SET enabled = 0'],
-        ['explicit quarantine', 'UPDATE assets SET is_quarantined = 1'],
+        ['explicit quarantine', "UPDATE assets SET is_quarantined = 1, updated_at = '2099-01-01T00:00:00.000Z'"],
         ['rejected verification', "UPDATE assets SET verification_status = 'rejected'"],
         ['newer accepted refresh', "UPDATE assets SET last_refreshed_at = '2026-12-23T12:00:00.000Z'"],
         ['removed asset', 'DELETE FROM assets'],
