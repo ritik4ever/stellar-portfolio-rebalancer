@@ -22,6 +22,12 @@ export interface PortfolioRow {
 export interface PortfolioPageCursor {
     createdAt: string
     id: string
+    total?: number
+}
+
+export interface PortfolioPageCursor {
+    createdAt: string
+    id: string
 }
 
 export interface PortfolioPage {

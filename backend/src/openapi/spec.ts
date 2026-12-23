@@ -365,6 +365,33 @@ const spec: Record<string, any> = {
                 },
             },
         },
+        '/api/portfolio/share/{hash}': {
+            get: {
+                tags: ['Portfolio'],
+                summary: 'Get public portfolio share snapshot',
+                description: 'Returns a masked read-only portfolio snapshot. Revoked or expired share links return 410 GONE with Cache-Control: no-store.',
+                parameters: [{ name: 'hash', in: 'path', required: true, schema: { type: 'string' } }],
+                responses: {
+                    '200': { description: 'Public share view', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiEnvelope' } } } },
+                    '400': { description: 'Invalid share hash', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                    '404': { description: 'Share link or portfolio not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                    '410': { description: 'Share link has been revoked or expired', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                },
+            },
+        },
+        '/api/portfolio/share/{hash}/og.png': {
+            get: {
+                tags: ['Portfolio'],
+                summary: 'Get public portfolio share Open Graph image',
+                description: 'Renders the OG card from the same share lookup as JSON. Revoked or expired links return 410 GONE with Cache-Control: no-store.',
+                parameters: [{ name: 'hash', in: 'path', required: true, schema: { type: 'string' } }],
+                responses: {
+                    '200': { description: 'PNG image card', content: { 'image/png': { schema: { type: 'string', format: 'binary' } } } },
+                    '404': { description: 'Share link or portfolio not found', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                    '410': { description: 'Share link has been revoked or expired', content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } } },
+                },
+            },
+        },
         '/api/portfolio/{id}': {
             get: {
                 tags: ['Portfolio'],

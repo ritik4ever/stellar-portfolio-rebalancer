@@ -369,10 +369,12 @@ export class PortfolioStorage {
     async deletePortfolio(id: string): Promise<boolean> {
         if (isDbConfigured()) {
             const ok = await portfolioDb.dbDeletePortfolio(id)
-            if (ok) this.cacheDelete(id)
+            this.cacheDelete(id)
             return ok
         }
-        return this.portfolios.delete(id)
+        const deleted = this.portfolios.delete(id)
+        this.cacheDelete(id)
+        return deleted
     }
 
     async archivePortfolio(id: string): Promise<boolean> {
@@ -381,15 +383,17 @@ export class PortfolioStorage {
             if (ok) {
                 const p = await this.getPortfolio(id)
                 if (p) {
-                    p.archivedAt = new Date().toISOString()
-                    this.cacheSet(p)
+                    const archivedAt = new Date().toISOString()
+                    const archivedPortfolio = { ...p, archivedAt }
+                    this.cacheSet(archivedPortfolio)
                 }
             }
             return ok
         }
         const p = this.portfolios.get(id)
         if (!p) return false
-        p.archivedAt = new Date().toISOString()
+        const archivedPortfolio = { ...p, archivedAt: new Date().toISOString() }
+        this.portfolios.set(id, archivedPortfolio)
         return true
     }
 

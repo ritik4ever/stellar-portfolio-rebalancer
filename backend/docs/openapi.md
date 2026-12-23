@@ -81,6 +81,10 @@ scripts/check-generated-artifacts.sh origin/main
 
 If the guard fails with "`backend/openapi.json` is out of date", run `cd backend && npm run openapi:export` and commit the regenerated file. To skip only the freshness regeneration (e.g. for an offline blocklist-only run), set `SKIP_OPENAPI_FRESHNESS=1`.
 
+## Public Share Revocation & Expiry
+
+Both `GET /api/portfolio/share/{hash}` and `GET /api/portfolio/share/{hash}/og.png` share the same lookup boundary. Revoked or expired links return HTTP `410 Gone` with `Cache-Control: no-store` so neither JSON responses nor Open Graph cards can be served from stale caches.
+
 ## Rebalance plan previews
 
 The single-portfolio plan, batch plan, and quote-based dry-run endpoints compute trades and fees from the quotes returned in `boundary.quoteSnapshot`. A portfolio at or below its configured drift threshold for every asset has an empty trade list and zero total estimated fees. If any asset exceeds the threshold, the plan computes trades toward the target allocations in asset-symbol order, subject to the minimum trade value.

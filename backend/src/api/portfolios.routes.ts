@@ -21,12 +21,12 @@ import { clonePortfolioSchema } from './validation.js'
 
 import { getAuthConfig } from '../services/authService.js'
 import { getFeatureFlags } from '../config/featureFlags.js'
-import { getPortfolioExport, getRebalanceHistoryExport, setExportSchedule, getExportSchedule, deleteExportSchedule } from '../services/portfolioExportService.js'
+import { getRebalanceHistoryExport, setExportSchedule, getExportSchedule, deleteExportSchedule } from '../services/portfolioExportService.js'
 import { buildRebalancePlan, buildBatchRebalancePlan } from '../services/rebalancePlan.js'
 
 import { logger } from '../utils/logger.js'
 import { getErrorObject, getErrorMessage } from '../utils/helpers.js'
-import { redactString, redactObject } from '../utils/secretRedactor.js'
+import { redactString } from '../utils/secretRedactor.js'
 import { ok, fail } from '../utils/apiResponse.js'
 import { createPortfolioSchema, updatePortfolioSchema, updateAllocationsSchema, portfolioExportQuerySchema, rebalancePortfolioSchema, portfolioHistoryQuerySchema, portfolioRebalanceHistoryQuerySchema, rebalanceHistoryExportQuerySchema, exportScheduleSchema, createDraftSchema, updateDraftSchema, portfolioSummaryQuerySchema, batchRebalancePlansSchema, syncBalanceSchema } from './validation.js'
 import { applyAllocationEdit, markRebalanceActive, markRebalanceInactive } from '../services/portfolioPersistenceBoundary.js'
@@ -37,8 +37,15 @@ import { ConflictError, type Portfolio } from '../types/index.js'
 
 import type { ExecuteRebalanceOptions } from '../services/stellar.js'
 import { acquireWorkerLock, releaseWorkerLock } from '../queue/workers/workerRuntime.js'
-import { analyticsRouter } from './analytics.routes.js'
 import { dbGetPortfolioRebalanceHistory } from '../db/rebalanceHistoryDb.js'
+import { createHash } from 'node:crypto'
+import { tokenRevocationService } from '../services/tokenRevocation.js'
+
+const DEFAULT_SHARE_REVOCATION_TTL_SEC = 7 * 24 * 60 * 60
+
+function hashShareToken(shareHash: string): string {
+    return createHash('sha256').update(`public_share:${shareHash}`).digest('hex')
+}
 
 function mapRebalanceOptions(body: any): ExecuteRebalanceOptions {
     const options = body?.options
@@ -449,8 +456,19 @@ portfoliosRouter.delete('/portfolio/:id/share', ...protectedWriteLimiter, async 
             return fail(res, 403, 'FORBIDDEN', 'You can only revoke sharing for your own portfolio')
         }
 
+        const existingShare = databaseService.getPublicShareByPortfolioId(portfolioId) as
+            | { hash?: string; expiresAt?: string }
+            | undefined
         const revoked = databaseService.revokePublicShare(portfolioId)
         if (!revoked) return fail(res, 404, 'NOT_FOUND', 'No active share found for this portfolio')
+
+        if (existingShare?.hash) {
+            const expMs = existingShare.expiresAt ? Date.parse(existingShare.expiresAt) : Number.NaN
+            const ttlSec = Number.isFinite(expMs)
+                ? Math.max(1, Math.ceil((expMs - Date.now()) / 1000))
+                : DEFAULT_SHARE_REVOCATION_TTL_SEC
+            await tokenRevocationService.addRevokedToken(hashShareToken(existingShare.hash), ttlSec).catch(() => {})
+        }
 
         return ok(res, { revoked: true })
     } catch (error) {
@@ -462,14 +480,28 @@ portfoliosRouter.delete('/portfolio/:id/share', ...protectedWriteLimiter, async 
 portfoliosRouter.get('/portfolio/share/:hash', async (req: Request, res: Response) => {
     try {
         const { hash } = req.params
-        if (typeof hash !== 'string' || hash.length === 0) {
+        if (typeof hash !== 'string' || hash.trim().length === 0) {
+            res.setHeader('Cache-Control', 'no-store')
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
-        const lookup = await getPublicShareView(hash)
-        if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
-        if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        const lookup = await getPublicShareView(hash, {
+            isRevokedHash: (tokenHash) => tokenRevocationService.isRevoked(hashShareToken(tokenHash)),
+        })
+        if (lookup.status === 'revoked') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 410, 'GONE', 'This share link has been revoked')
+        }
+        if (lookup.status === 'expired') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 410, 'GONE', 'This share link has expired')
+        }
+        if (lookup.status === 'not_found') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        }
 
+        res.setHeader('Cache-Control', 'private, max-age=60, must-revalidate')
         return ok(res, lookup.view)
     } catch (error) {
         logger.error('[ERROR] Get public share failed', { error: getErrorObject(error) })
@@ -486,13 +518,26 @@ portfoliosRouter.get('/portfolio/share/:hash', async (req: Request, res: Respons
 portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: Response) => {
     try {
         const { hash } = req.params
-        if (typeof hash !== 'string' || hash.length === 0) {
+        if (typeof hash !== 'string' || hash.trim().length === 0) {
+            res.setHeader('Cache-Control', 'no-store')
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
-        const lookup = await getPublicShareView(hash)
-        if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
-        if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        const lookup = await getPublicShareView(hash, {
+            isRevokedHash: (tokenHash) => tokenRevocationService.isRevoked(hashShareToken(tokenHash)),
+        })
+        if (lookup.status === 'revoked') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 410, 'GONE', 'This share link has been revoked')
+        }
+        if (lookup.status === 'expired') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 410, 'GONE', 'This share link has expired')
+        }
+        if (lookup.status === 'not_found') {
+            res.setHeader('Cache-Control', 'no-store')
+            return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        }
 
         const { portfolio, owner } = lookup.view
         const png = renderPortfolioOgCard({
@@ -505,8 +550,7 @@ portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: 
 
         res.setHeader('Content-Type', OG_IMAGE_CONTENT_TYPE)
         res.setHeader('Content-Length', String(png.length))
-        /** Crawlers re-fetch on every share, so cache hard at the edge only. */
-        res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=86400')
+        res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300')
         return res.status(200).send(png)
     } catch (error) {
         logger.error('[ERROR] Render public share OG image failed', { error: getErrorObject(error) })
@@ -964,7 +1008,7 @@ portfoliosRouter.get('/portfolios', async (req: Request, res: Response) => {
                     state: 'blocked',
                     context: {
                         source,
-                        rawCursor,
+                        hasCursor: true,
                         reason: 'malformed_cursor',
                     },
                     durationSeconds: (Date.now() - startTime) / 1000,
