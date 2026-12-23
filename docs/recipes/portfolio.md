@@ -42,3 +42,20 @@ curl -s http://localhost:3000/api/portfolios | jq .
 ```bash
 curl -s http://localhost:3000/api/portfolios/portfolio_123 | jq .
 ```
+
+## Export a Portfolio Snapshot
+
+Exporting a portfolio snapshot requires an authenticated principal that owns the
+portfolio (or an admin). Requests with a malformed portfolio identifier are
+rejected with a validation error, and callers who are not authorized receive
+`403` without any portfolio data in the response.
+
+Snapshots are read from a single consistent view of the portfolio, so an
+allocation change that happens while the export is running cannot produce a torn
+export. Serialization is buffered in memory and only emitted once it completes,
+so an interrupted export fails atomically and never emits partial data.
+
+```bash
+curl -s http://localhost:3000/api/portfolios/portfolio_123/export \
+  -H "Authorization: Bearer $PORTFOLIO_API_TOKEN" | jq .
+```
