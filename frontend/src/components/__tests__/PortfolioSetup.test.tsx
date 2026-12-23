@@ -1,13 +1,14 @@
 import React from 'react'
 import { render, screen } from '@testing-library/react'
-import { vi } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 vi.mock('../../hooks/queries/useAssetsQuery', () => ({
   useAssets: () => ({ data: [{ symbol: 'XLM' }, { symbol: 'USDC' }], isLoading: false })
 }))
 
 vi.mock('../../hooks/mutations/usePortfolioMutations', () => ({
-  useCreatePortfolioMutation: () => ({ mutateAsync: async () => ({}), isPending: false })
+  useCreatePortfolioMutation: () => ({ mutateAsync: async () => ({}), isPending: false }),
+  useImportPortfolioMutation: () => ({ mutateAsync: async () => ({}), isPending: false }),
 }))
 
 import PortfolioSetup from '../PortfolioSetup'

@@ -6,6 +6,7 @@ import { motion, AnimatePresence } from "framer-motion"; // AnimatePresence adde
 import {
   buildRollbackMessage,
   useCreatePortfolioMutation,
+  useImportPortfolioMutation,
 } from "../hooks/mutations/usePortfolioMutations";
 import {
   Plus,
@@ -22,8 +23,8 @@ import {
 
 import ThemeToggle from "./ThemeToggle";
 import AssetSelector from "./AssetSelector"; // NEW: Enhanced asset selector with search
-import { percentageToBps } from "../utils/calculations";
 import BulkPortfolioImport from "./BulkPortfolioImport";
+import PortfolioSuggestions from "./PortfolioSuggestions";
 import { useAssets } from "../hooks/queries/useAssetsQuery";
 import {
   loadPortfolioSetupDraft,
@@ -173,6 +174,7 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
   const [cloneDraft, setCloneDraft] = useState<PortfolioCloneDraft | null>(() =>
     loadPortfolioCloneDraft(),
   );
+  const importInputRef = useRef<HTMLInputElement>(null);
   const [entryMode, setEntryMode] = useState<'manual' | 'bulk'>('manual');
 
   const [pendingDraft, setPendingDraft] = useState<PortfolioSetupDraft | null>(
@@ -216,7 +218,6 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
         ? 'We could not save your draft locally. Your current inputs remain on this page only.'
         : null,
     )
-    setDraftRestored(false)
   }, [
     allocations,
     threshold,
@@ -307,7 +308,12 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
   }
   // Mutation for portfolio creation
   const createPortfolioMutation = useCreatePortfolioMutation()
+  const importPortfolioMutation = useImportPortfolioMutation()
   const { data: selectableAssets = [], isLoading: assetsLoading } = useAssets()
+
+  useEffect(() => {
+    setSavedTemplates(loadSavedTemplates(publicKey || ""))
+  }, [publicKey])
 
  
   const getAllocationError = (percentage: number): string | null => {
@@ -315,6 +321,13 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
     if (percentage > 100) return 'Cannot exceed 100%'
     return null
   }
+
+  const hasDuplicateAssets = allocations.some(
+    (allocation, index) =>
+      allocations.findIndex(
+        (other) => other.asset.toUpperCase() === allocation.asset.toUpperCase(),
+      ) !== index,
+  )
 
   /** Sum of all current allocation percentages */
   const totalPercentage = allocations.reduce(
@@ -408,7 +421,7 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
    */
   const hasAnyFieldError = allocations.some(
     (a) => getAllocationError(a.percentage) !== null,
-  ) || hasStrategyConfigError;
+  ) || hasStrategyConfigError || hasDuplicateAssets;
 
   /** Remaining percentage to reach 100% (positive = under, negative = over, 0 = exact) */
   const remainingAllocation = (rows: Allocation[]): number =>
@@ -514,7 +527,7 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
     try {
       const allocationsMap = allocations.reduce(
         (acc, alloc) => {
-          acc[alloc.asset] = percentageToBps(alloc.percentage)
+          acc[alloc.asset] = alloc.percentage
           return acc
         },
         {} as Record<string, number>,
@@ -564,6 +577,46 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
     setTimeout(() => {
       onNavigate('dashboard')
     }, 2000)
+  }
+
+  const handleExportJson = () => {
+    const payload = {
+      schemaVersion: 1,
+      exportedAt: new Date().toISOString(),
+      userAddress: publicKey || undefined,
+      allocations: Object.fromEntries(allocations.map((allocation) => [allocation.asset, allocation.percentage])),
+      threshold,
+      slippageTolerance,
+      strategy,
+      strategyConfig,
+    }
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = 'portfolio-setup.json'
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleImportJsonChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader()
+        reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '')
+        reader.onerror = () => reject(new Error('Could not read portfolio JSON file'))
+        reader.readAsText(file)
+      })
+      const payload = JSON.parse(text)
+      await importPortfolioMutation.mutateAsync(payload)
+      setSuccess(true)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not import portfolio JSON')
+    } finally {
+      event.target.value = ''
+    }
   }
 
   // ── Render ─────────────────────────────────────────────────────────────────
@@ -672,6 +725,47 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
             </div>
           </div>
         )}
+
+        {/* ── Portfolio JSON import/export ── */}
+        <div className="bg-white dark:bg-gray-800 rounded-xl p-4 shadow-sm mb-6">
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900 dark:text-white">
+                Portfolio JSON
+              </h3>
+              <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">
+                Export this setup or import a saved portfolio JSON file.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label htmlFor="portfolio-import-json" className="sr-only">
+                Import Portfolio JSON
+              </label>
+              <input
+                id="portfolio-import-json"
+                ref={importInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportJsonChange}
+                className="hidden"
+              />
+              <button
+                type="button"
+                onClick={() => importInputRef.current?.click()}
+                className="px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200"
+              >
+                Import JSON
+              </button>
+              <button
+                type="button"
+                onClick={handleExportJson}
+                className="px-3 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-200"
+              >
+                Export JSON
+              </button>
+            </div>
+          </div>
+        </div>
 
         {/* ── Entry Mode Tabs: Manual vs Bulk Import ── */}
         <div className="bg-white dark:bg-gray-800 rounded-xl p-4 shadow-sm mb-6">
@@ -965,6 +1059,16 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
               )}
             </div>
 
+            <PortfolioSuggestions
+              allocations={allocations}
+              assets={selectableAssets}
+              publicKey={publicKey}
+              onApply={(nextAllocations) => {
+                setAllocations(nextAllocations.map((allocation) => ({ ...allocation })))
+                setSelectedTemplateId("custom")
+              }}
+            />
+
             {/* ── Asset allocation rows with inline validation ── */}
             <div className="bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm">
               <div className="flex items-center justify-between mb-4">
@@ -1100,6 +1204,12 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
                   )
                 })}
               </div>
+
+              {hasDuplicateAssets && (
+                <p role="alert" className="mt-2 text-xs text-red-600 dark:text-red-400">
+                  Duplicate assets are not allowed.
+                </p>
+              )}
 
               {/* ── Real-time total allocation summary ── */}
               <div className="mt-4 pt-4 border-t border-gray-200 dark:border-gray-700">
@@ -1546,6 +1656,7 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
             <button
               type="button"
               onClick={createPortfolio}
+              aria-label={cloneDraft ? "Save as New Portfolio" : "Create Portfolio"}
               disabled={
                 hasAnyFieldError ||
                 !isValidTotal ||
@@ -1561,10 +1672,15 @@ const PortfolioSetup: React.FC<PortfolioSetupProps> = ({
               ) : (
                 <>
                   <Save className="w-5 h-5" />
-                  Create Portfolio
+                  {cloneDraft ? "Save as New Portfolio" : "Create Portfolio"}
                 </>
               )}
             </button>
+            {(!isValidTotal || hasAnyFieldError) && (
+              <p className="mt-2 text-xs text-red-600 dark:text-red-400 text-center">
+                Fix validation errors above to continue.
+              </p>
+            )}
 
           </div>
         </div>

@@ -144,6 +144,48 @@ Emitted by the `update_allocations` entrypoint when a user changes a portfolio's
 - **Failure atomicity & unchanged funds:** If an update violates the target-weight invariant (under-allocation, over-allocation, zero bps asset weight) or fails authorization, the call returns `Err` and emits NO event. Any earlier committed calls (such as deposits or previous allocation updates) retain their committed events once and in original chronological order. Stored weights, current balances, and contract token funds remain unchanged.
 - **Consumer state reconstruction:** An off-chain listener or indexer decoding `old_allocations` and `new_allocations` can reconstruct both previous and committed target weights without ambiguity, verify exact 10,000 bps invariant compliance, and maintain a verifiable state history. Safe recovery after a rejected update produces a clean subsequent `alloc_upd` event referencing the preserved `old_allocations`.
 
+### Reflector oracle decoding events (SPR-2026-434)
+
+Every committed rebalance outcome publishes one `("reflector", "decoded")` event
+per accepted asset quote. The payload is a 6-tuple
+`(portfolio_id: u64, asset: Address, source: Address, ledger: u32, accepted_price: i128, price_timestamp: u64)`:
+
+- **`asset`**: the asset whose quote was decoded.
+- **`source`**: the configured Reflector oracle contract address.
+- **`ledger`**: the ledger sequence at acceptance.
+- **`accepted_price`**: the price accepted for the outcome after oracle validation.
+- **`price_timestamp`**: the Reflector quote timestamp used for freshness checks.
+
+**Emission ordering:** decoded events are emitted only after the rebalance state,
+rebalance history, and NAV snapshot are committed to storage. They are emitted
+in ascending asset-address order (the `target_allocations` iteration order),
+before `portfolio.rebalanced`, `portfolio.rebalance_committed`, and stop-loss
+trigger events. A failed or rejected rebalance emits no decoded events, so
+consumers see exactly one set of decoded quotes per committed outcome.
+
+### Stop-loss trigger events (SPR-2026-419 / SPR-2026-417)
+
+Stop-loss prices are stored with `("stop_loss", "set")`
+`(portfolio_id, asset, price)` and removed with `("stop_loss", "removed")`
+`(portfolio_id, asset)`. Each committed trigger decision publishes exactly one
+`("stop_loss", "triggered")` event with payload
+`(portfolio_id: u64, asset: Address, current_price: i128)`.
+
+**Emission ordering:** triggered events are emitted only after the full outcome
+is committed to storage, once per triggered asset, in the deterministic
+trigger order returned by `check_stop_losses` (ascending asset address). They
+come after `("reflector", "decoded")` events and before `portfolio.rebalanced`
+and `portfolio.rebalance_committed`. If the rebalance later fails or is not
+needed, no `stop_loss.triggered` event is published and the bounded exit is not
+recorded.
+
+**Quote freshness and failure atomicity:** a stop-loss only evaluates positive
+quotes that are not stale (`age <= REFLECTOR_PRICE_MAX_AGE_SECONDS`). A stale
+quote delivered after a fresh one is ignored and cannot trigger an exit. Any
+failed invocation leaves stored portfolio data, stop-loss thresholds, and
+contract token balances unchanged, and emits no stop-loss trigger or reflector
+decoded event.
+
 ## Reusable test fixtures
 
 The contract test suite emits canonical event sequences that backend integration tests can replay.

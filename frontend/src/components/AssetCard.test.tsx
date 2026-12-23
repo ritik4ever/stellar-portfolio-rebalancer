@@ -88,4 +88,50 @@ describe('AssetCard', () => {
             expect(screen.getByText('Cached price')).toBeTruthy()
         })
     })
+    describe('Asset metadata and quote source variants', () => {
+        it('renders issuer domain and native badge without a quote caption', () => {
+            render(
+                <AssetCard
+                    asset={{ ...mockAsset, issuer: 'GABC1234567890', domain: 'example.org', type: 'native' }}
+                    price={{ price: 100, change: 0, source: 'reflector', quoteAgeSeconds: Number.NaN }}
+                />,
+            )
+            expect(screen.getByText('example.org')).toBeInTheDocument()
+            expect(screen.getByText('Server quote')).toBeInTheDocument()
+        })
+
+        it('renders shortened issuer without a domain and browser/custom source labels', () => {
+            const { rerender } = render(
+                <AssetCard
+                    asset={{ ...mockAsset, issuer: 'GABC1234567890' }}
+                    price={{ price: 50, change: 0, source: 'coingecko_browser', quoteAgeSeconds: 65 }}
+                />,
+            )
+            expect(screen.getByText(/GABC…7890/)).toBeInTheDocument()
+            expect(screen.getByText('Browser quote')).toBeInTheDocument()
+            expect(screen.getByText('Updated 65s ago')).toBeInTheDocument()
+
+            rerender(
+                <AssetCard
+                    asset={{ ...mockAsset, type: 'credit_alphanum4' }}
+                    price={{ price: 75, change: 0, source: 'custom_source' }}
+                />,
+            )
+            expect(screen.getByText('custom source')).toBeInTheDocument()
+
+            rerender(
+                <AssetCard
+                    asset={{ ...mockAsset }}
+                    price={{ price: 80, change: 0 }}
+                />,
+            )
+            expect(screen.getByText('Live quote')).toBeInTheDocument()
+        })
+
+        it('renders nothing when asset is missing', () => {
+            const { container } = render(<AssetCard price={{ price: 1, change: 0 }} />)
+            expect(container).toBeEmptyDOMElement()
+        })
+    })
+
 })

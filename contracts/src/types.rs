@@ -403,7 +403,7 @@ pub struct DCAConfig {
 /// - `PortfolioNotFound` — portfolio_id does not exist in storage
 /// - `PortfolioStorageFootprintTooLarge` — portfolio XDR exceeds storage limit
 /// - `PreviewUnavailable` — rebalance preview or queued config not available
-/// - `InvalidCooldown` — DCA cooldown or interval validation failure
+/// - `InvalidCooldown` — DCA cooldown or strategy/DCA interval validation failure
 /// - `AssetNotSupported` — asset not in portfolio's asset_decimals map
 /// - `InvalidAmount` — DCA amount validation failure
 /// - `InvalidAllocationSum` — stored allocations do not sum to 10000 bps
