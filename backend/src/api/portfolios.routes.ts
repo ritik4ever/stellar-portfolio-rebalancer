@@ -466,6 +466,7 @@ portfoliosRouter.get('/portfolio/share/:hash', async (req: Request, res: Respons
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
+        res.setHeader('Cache-Control', 'no-store')
         const lookup = await getPublicShareView(hash)
         if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
         if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
@@ -490,6 +491,7 @@ portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: 
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
+        res.setHeader('Cache-Control', 'no-store')
         const lookup = await getPublicShareView(hash)
         if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
         if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
@@ -505,8 +507,8 @@ portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: 
 
         res.setHeader('Content-Type', OG_IMAGE_CONTENT_TYPE)
         res.setHeader('Content-Length', String(png.length))
-        /** Crawlers re-fetch on every share, so cache hard at the edge only. */
-        res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=86400')
+        /** The card must not be served from cache after revocation, so crawlers revalidate against the live share state. */
+        res.setHeader('Cache-Control', 'no-store')
         return res.status(200).send(png)
     } catch (error) {
         logger.error('[ERROR] Render public share OG image failed', { error: getErrorObject(error) })
