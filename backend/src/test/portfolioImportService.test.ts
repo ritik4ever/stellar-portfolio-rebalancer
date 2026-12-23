@@ -304,3 +304,68 @@ describe('parseCsvStream - chunked streaming parser', () => {
     ])
   })
 })
+
+describe('portfolio import validation edge cases (#2489)', () => {
+  it('atomically rejects repeated assets with conflicting issuer IDs and reports row-level error', async () => {
+    const csv = [
+      'asset,allocation_pct,issuer',
+      'USDC,30,GISSUERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      'USDC,30,GISSUERBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+      'XLM,40,',
+    ].join('\n')
+
+    const parsed = parseCsvText(csv)
+    const result = await validateAndBuildAllocations({
+      rows: parsed.rows,
+      initialRowErrors: parsed.errors,
+    })
+
+    expect('errors' in result).toBe(true)
+    expect('allocations' in result).toBe(false)
+    if ('errors' in result) {
+      const issuerErr = result.errors.find((e) => e.field === 'issuer' && e.row === 3)
+      expect(issuerErr).toBeDefined()
+      expect(issuerErr!.message).toContain('Conflicting issuer ID')
+    }
+  })
+
+  it('atomically accepts repeated assets when issuer IDs match without duplicate keys', async () => {
+    const issuer = 'GISSUERAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'
+    const jsonRows = [
+      { asset: 'USDC', allocation_pct: 25, issuer },
+      { asset: 'USDC', allocation_pct: 35, issuer },
+      { asset: 'XLM', allocation_pct: 40 },
+    ]
+    const { rows, errors } = coerceJsonRows(jsonRows)
+    const result = await validateAndBuildAllocations({ rows, initialRowErrors: errors })
+
+    expect('allocations' in result).toBe(true)
+    if ('allocations' in result) {
+      expect(Object.keys(result.allocations).sort()).toEqual(['USDC', 'XLM'])
+      expect(result.allocations).toEqual({ USDC: 60, XLM: 40 })
+    }
+  })
+
+  it('atomically rejects a large import containing one invalid row with exact row-level error', async () => {
+    const rows: { asset: string; allocation_pct: number }[] = []
+    for (let i = 0; i < 499; i++) {
+      rows.push({ asset: i % 2 === 0 ? 'XLM' : 'USDC', allocation_pct: 0.2 })
+    }
+    // Insert one invalid row (row index 350 -> 1-based CSV row 352)
+    rows.splice(350, 0, { asset: 'BTC', allocation_pct: -5 })
+
+    const result = await validateAndBuildAllocations({
+      rows,
+      initialRowErrors: [],
+    })
+
+    expect('errors' in result).toBe(true)
+    expect('allocations' in result).toBe(false)
+    if ('errors' in result) {
+      expect(result.totalRows).toBe(500)
+      const invalidRowErr = result.errors.find((e) => e.row === 352 && e.field === 'allocation_pct')
+      expect(invalidRowErr).toBeDefined()
+      expect(invalidRowErr!.message).toContain('>= 0')
+    }
+  })
+})

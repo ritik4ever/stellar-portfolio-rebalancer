@@ -12,143 +12,124 @@ import { getAuthConfig, getJwtSecret, issueTokens, recordAuthAuditEvent } from '
 import type { TokenPayload, AuthTokens } from './tokenService.js';
 import type { RefreshTokenMetadata } from '../types/index.js';
 
+export type RefreshTokenRotationOutcome =
+  | {
+      status: 'rotated';
+      tokens: AuthTokens;
+      familyId: string;
+      generation: number;
+      userAddress: string;
+    }
+  | {
+      status: 'reused';
+      code: 'REFRESH_TOKEN_REUSED';
+      familyId?: string;
+      userAddress: string;
+      familyRevoked: true;
+    }
+  | {
+      status: 'revoked';
+      code: 'REFRESH_TOKEN_FAMILY_REVOKED';
+      familyId: string;
+      userAddress: string;
+    }
+  | {
+      status: 'invalid';
+      code: 'INVALID_REFRESH_TOKEN';
+    };
+
 /**
- * Single-use refresh token rotation (#1406).
+ * Per-token-hash serialization queue so two concurrent refresh requests
+ * presenting the same token never both mint new tokens. The first completes
+ * the rotation; the second observes the rotated-out record and revokes the
+ * family cleanly.
+ */
+const inFlightRefreshes = new Map<string, Promise<unknown>>();
+
+async function serializeRefreshByTokenHash<T>(
+  tokenHash: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const previous = inFlightRefreshes.get(tokenHash) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const tail = previous.then(() => current);
+  inFlightRefreshes.set(tokenHash, tail);
+
+  await previous;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inFlightRefreshes.get(tokenHash) === tail) {
+      inFlightRefreshes.delete(tokenHash);
+    }
+  }
+}
+
+/**
+ * Single-use refresh token rotation (#1406) with a stable boundary outcome.
  *
  * A successful refresh retires the presented token — it is recorded in the
  * rotated-out index and deleted — and issues the next generation inside the same
- * family. Presenting an already-rotated token is treated as a compromise signal:
- * the entire family is revoked, logging every sibling session out, while other
- * families (the user's other devices) are left alone.
+ * family. Presenting an already-rotated token (sequentially or concurrently) is
+ * treated as a compromise signal: the entire family is revoked, logging every
+ * sibling session out, while other families (the user's other devices) are left
+ * alone.
  */
-export async function refreshTokens(
+export async function rotateRefreshToken(
   refreshToken: string,
-): Promise<AuthTokens | null> {
-  if (typeof refreshToken !== 'string' || !refreshToken.trim()) {
-    return null;
-  }
 
   const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
-  const row = await findRefreshToken(refreshToken);
-  if (!row) {
-    await handleRefreshTokenReuse(refreshToken, tokenHash);
-    return null;
-  }
-
-  // A live token whose family was already revoked or belongs to another account
-  // must not be honoured.
-  if (row.family_id) {
-    const family = await getRefreshTokenFamily(row.family_id);
-    if (family?.revoked) {
-      await deleteRefreshTokenById(row.id).catch(() => {});
-      logger.warn('Refresh attempted with a token from a revoked family', {
-        userAddress: row.user_address,
-        familyId: row.family_id,
-      });
-      return null;
+  return serializeRefreshByTokenHash(tokenHash, async () => {
+    const row = await findRefreshToken(refreshToken);
+    if (!row) {
+      return handleRefreshTokenReuse(refreshToken, tokenHash);
     }
-    if (family && family.user_address !== row.user_address) {
-      await deleteRefreshTokenById(row.id).catch(() => {});
-      logger.warn('Refresh attempted with a token whose family belongs to another account', {
-        userAddress: row.user_address,
-        familyOwner: family.user_address,
-        familyId: row.family_id,
-      });
-      return null;
-    }
-  }
 
-  const secret = getJwtSecret();
-  let remainingTtlSec = getAuthConfig().refreshExpirySec;
-  let decoded: TokenPayload & { jti?: string; fid?: string };
-  try {
-    decoded = jwt.verify(refreshToken, secret) as TokenPayload & {
-      jti?: string;
-      fid?: string;
+
+
+    // Tokens minted before this feature have no family; adopt them into one so the
+    // very next rotation is protected.
+    if (!row.family_id) {
+      await createRefreshTokenFamily(familyId, row.user_address);
+    }
+
+
+
+    const metadata: RefreshTokenMetadata = {
+      ...(row.metadata || {}),
+      lastUsedAt: new Date().toISOString(),
     };
-  } catch {
-    await deleteRefreshTokenById(row.id).catch(() => {});
-    return null;
-  }
+    const result = await issueTokens(row.user_address, metadata, { familyId, generation });
 
-  if (decoded.type !== 'refresh') return null;
-
-  // Validate bound account authority: JWT subject must match the stored owner.
-  if (!decoded.sub || decoded.sub !== row.user_address) {
-    await deleteRefreshTokenById(row.id).catch(() => {});
-    logger.warn('Refresh token subject does not match stored account', {
-      tokenSub: decoded.sub,
-      storedUser: row.user_address,
-      tokenId: row.id,
-    });
-    return null;
-  }
-
-  // Validate token ID and family bindings when present in JWT claims.
-  if (decoded.jti && decoded.jti !== row.id) {
-    await deleteRefreshTokenById(row.id).catch(() => {});
-    logger.warn('Refresh token jti does not match stored token id', {
+    recordAuthAuditEvent({
+      action: "refresh",
       userAddress: row.user_address,
-      tokenId: row.id,
+      timestamp: new Date().toISOString(),
+      sessionId: undefined,
+      previousSessionId: row.id,
+      details: { familyId, generation },
     });
-    return null;
-  }
 
-  if (decoded.fid && row.family_id && decoded.fid !== row.family_id) {
-    await deleteRefreshTokenById(row.id).catch(() => {});
-    logger.warn('Refresh token family claim does not match stored family', {
+    return {
+      status: 'rotated',
+      tokens: result,
+      familyId,
+      generation,
       userAddress: row.user_address,
-      tokenFamily: decoded.fid,
-      storedFamily: row.family_id,
-    });
-    return null;
-  }
-
-  if (decoded.exp) {
-    remainingTtlSec = Math.max(0, decoded.exp - Math.floor(Date.now() / 1000));
-  }
-
-  // Atomically claim the single-use token before issuing a replacement so two
-  // concurrent refreshes with the same token cannot both succeed.
-  const claimed = await deleteRefreshTokenById(row.id);
-  if (!claimed) {
-    logger.warn('Concurrent refresh token use detected — duplicate refresh rejected', {
-      userAddress: row.user_address,
-      familyId: row.family_id,
-      tokenId: row.id,
-    });
-    return null;
-  }
-
-  const familyId = row.family_id ?? generateRefreshTokenFamilyId();
-  const generation = (row.generation ?? 0) + 1;
-
-  // Tokens minted before this feature have no family; adopt them into one so the
-  // very next rotation is protected.
-  if (!row.family_id) {
-    await createRefreshTokenFamily(familyId, row.user_address);
-  }
-
-  await tokenRevocationService.addRevokedToken(tokenHash, remainingTtlSec);
-  await recordRotatedRefreshToken(refreshToken, familyId, row.generation ?? 0, row.expires_at);
-
-  const metadata: RefreshTokenMetadata = {
-    ...(row.metadata || {}),
-    lastUsedAt: new Date().toISOString(),
-  };
-  const result = await issueTokens(row.user_address, metadata, { familyId, generation });
-
-  recordAuthAuditEvent({
-    action: "refresh",
-    userAddress: row.user_address,
-    timestamp: new Date().toISOString(),
-    sessionId: undefined,
-    previousSessionId: row.id,
-    details: { familyId, generation },
+    };
   });
+}
 
-  return result;
+export async function refreshTokens(
+  refreshToken: string,
+): Promise<AuthTokens | null> {
+  const outcome = await rotateRefreshToken(refreshToken);
+  return outcome.status === 'rotated' ? outcome.tokens : null;
 }
 
 /**
@@ -159,7 +140,7 @@ export async function refreshTokens(
 async function handleRefreshTokenReuse(
   refreshToken: string,
   tokenHash: string,
-): Promise<void> {
+): Promise<RefreshTokenRotationOutcome> {
   const rotated = await findRotatedRefreshToken(refreshToken);
 
   if (rotated) {
@@ -185,12 +166,18 @@ async function handleRefreshTokenReuse(
       replayedGeneration: rotated.generation,
       sessionsRevoked: revokedCount,
     });
-    return;
+    return {
+      status: 'reused',
+      code: 'REFRESH_TOKEN_REUSED',
+      familyId: rotated.family_id,
+      userAddress,
+      familyRevoked: true,
+    };
   }
 
   // No rotation record — fall back to the revocation list (e.g. logout-all).
   const revoked = await tokenRevocationService.isRevoked(tokenHash);
-  if (!revoked) return;
+  if (!revoked) return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
 
   // Verify signature before trusting the subject claim so forged or malformed
   // tokens cannot trigger revocation of another account's sessions.
@@ -209,6 +196,12 @@ async function handleRefreshTokenReuse(
     details: { reason: 'reused_revoked_token' },
   });
   logger.warn('Reused revoked refresh token detected — all sessions revoked', { userAddress });
+  return {
+    status: 'reused',
+    code: 'REFRESH_TOKEN_REUSED',
+    userAddress,
+    familyRevoked: true,
+  };
 }
 
 function verifyRefreshSubject(token: string): string | null {
