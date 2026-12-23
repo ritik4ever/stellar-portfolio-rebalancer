@@ -211,6 +211,14 @@ describe('assets routes integration', () => {
             expect(res.body.data.success).toBe(true)
             expect(res.body.data.asset.isQuarantined).toBe(false)
             expect(res.body.data.asset.stale).toBe(false)
+            expect(res.body.data.reconciliation).toMatchObject({
+                state: 'reconciled',
+                reason: 'REFRESHED',
+                attempts: 1,
+                wrote: true,
+                alreadyCommitted: false,
+                retryable: false,
+            })
         })
 
         it('allows admins to batch refresh all asset sources', async () => {
@@ -222,6 +230,12 @@ describe('assets routes integration', () => {
             expect(res.body.success).toBe(true)
             expect(res.body.data.results).toBeDefined()
             expect(res.body.data.results.XLM.success).toBe(true)
+            expect(res.body.data.results.XLM).toMatchObject({
+                state: 'reconciled',
+                reason: 'REFRESHED',
+                attempts: 1,
+                wrote: true,
+            })
         })
     })
 })

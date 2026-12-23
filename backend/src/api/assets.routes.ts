@@ -358,17 +358,34 @@ assetsRouter.post('/admin/assets/:symbol/refresh', requireAdmin, adminRateLimite
         const prior = assetRegistryService.getBySymbol(symbol)
         if (!prior) return fail(res, 404, 'NOT_FOUND', 'Asset not found')
 
-        const success = await assetRegistryService.refreshAssetSource(symbol)
+        const reconciliation = await assetRegistryService.reconcileAssetSource(symbol)
         const asset = assetRegistryService.getBySymbol(symbol)
 
         logAudit('asset_registry_source_refreshed', {
             domain: 'asset_registry',
             actorPublicKey: req.adminPublicKey,
             symbol,
-            success
+            success: reconciliation.refreshed,
+            state: reconciliation.state,
+            reason: reconciliation.reason,
+            attempts: reconciliation.attempts,
+            wrote: reconciliation.wrote
         })
 
-        return ok(res, { symbol, success, asset })
+        return ok(res, {
+            symbol,
+            success: reconciliation.refreshed,
+            asset,
+            reconciliation: {
+                state: reconciliation.state,
+                reason: reconciliation.reason,
+                attempts: reconciliation.attempts,
+                wrote: reconciliation.wrote,
+                alreadyCommitted: reconciliation.alreadyCommitted ?? false,
+                retryable: reconciliation.retryable,
+                error: reconciliation.error
+            }
+        })
     } catch (error) {
         logger.error('[ERROR] Admin refresh asset failed', { error: getErrorObject(error) })
         return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
