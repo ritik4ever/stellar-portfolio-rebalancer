@@ -1,11 +1,34 @@
+import { createHash, randomUUID } from 'node:crypto'
 import Redis from 'ioredis'
 import { REDIS_URL, isRedisAvailable } from '../queue/connection.js'
 import { logger } from '../utils/logger.js'
+import { getCorrelationId, runWithRequestContext } from '../utils/requestContext.js'
 import { getRedisClientOptions } from '../config/redisConnectionOptions.js'
 
 const REVOKED_PREFIX = 'revoked_token:'
 const REVOKED_USER_PREFIX = 'revoked_user:'
 const REVOKED_USER_TTL_SEC = 7 * 24 * 60 * 60
+
+type Scope = 'token' | 'user' | 'store'
+type Outcome = 'success' | 'rejected' | 'cache_stale' | 'unavailable'
+
+// Correlate a request without copying caller-controlled header values into logs.
+// Outside a request context each operation gets its own opaque identifier.
+const correlationId = (): string => `rev-${createHash('sha256')
+    .update(getCorrelationId() || randomUUID()).digest('hex')}`
+
+function recordOutcome(
+    outcome: Outcome, scope: Scope, operation: 'write' | 'check' | 'initialize' | 'transport',
+    store: 'redis' | 'memory', correlation: string,
+): void {
+    const level = outcome === 'success' ? 'info' : 'warn'
+    // The logger's context mixin must not reintroduce the original correlation
+    // header (or a request ID that contains the same sensitive value).
+    runWithRequestContext({ correlationId: correlation }, () => logger[level]({
+        event: 'revocation_propagation', outcome, scope, operation, store,
+        correlation_id: correlation,
+    }, 'Revocation propagation outcome'))
+}
 
 class TokenRevocationService {
     private redis: Redis | null = null
@@ -42,19 +65,17 @@ class TokenRevocationService {
 
             if (this.useRedis) {
                 this.redis = new Redis(REDIS_URL, getRedisClientOptions())
-                this.redis.on('error', (err) => {
-                    logger.error('[TOKEN_REVOCATION] Redis error', { error: err.message })
+                this.redis.on('error', () => {
+                    recordOutcome('unavailable', 'store', 'transport', 'redis', correlationId())
                 })
-                logger.info('[TOKEN_REVOCATION] Initialized with Redis')
+                recordOutcome('success', 'store', 'initialize', 'redis', correlationId())
             } else {
-                logger.warn('[TOKEN_REVOCATION] Redis unavailable, using in-memory fallback')
+                recordOutcome('unavailable', 'store', 'initialize', 'memory', correlationId())
             }
-        } catch (err) {
+        } catch {
             this.redis = null
             this.useRedis = false
-            logger.error('[TOKEN_REVOCATION] Initialization failed, using in-memory fallback', {
-                error: err instanceof Error ? err.message : String(err),
-            })
+            recordOutcome('unavailable', 'store', 'initialize', 'memory', correlationId())
         }
 
         this.initialized = true
@@ -65,52 +86,65 @@ class TokenRevocationService {
     }
 
     async addRevokedToken(tokenHash: string, ttlSeconds: number): Promise<void> {
+        const correlation = correlationId()
         await this.ensureInit()
         if (this.useRedis && this.redis) {
-            const key = `${REVOKED_PREFIX}${tokenHash}`
-            await this.redis.set(key, '1', 'EX', Math.max(1, Math.ceil(ttlSeconds)))
-                .catch((err) => logger.error('[TOKEN_REVOCATION] Failed to store revoked token', { error: err.message }))
+            try {
+                await this.redis.set(`${REVOKED_PREFIX}${tokenHash}`, '1', 'EX', Math.max(1, Math.ceil(ttlSeconds)))
+            } catch {
+                recordOutcome('cache_stale', 'token', 'write', 'redis', correlation)
+                return
+            }
+            recordOutcome('success', 'token', 'write', 'redis', correlation)
         } else {
             this.fallbackSet.add(tokenHash)
+            recordOutcome('success', 'token', 'write', 'memory', correlation)
         }
     }
 
     async isRevoked(tokenHash: string): Promise<boolean> {
-        await this.ensureInit()
-        if (this.useRedis && this.redis) {
-            try {
-                const exists = await this.redis.exists(`${REVOKED_PREFIX}${tokenHash}`)
-                return exists === 1
-            } catch {
-                return this.fallbackSet.has(tokenHash)
-            }
-        }
-        return this.fallbackSet.has(tokenHash)
+        return this.checkRevoked('token', tokenHash)
     }
 
     async revokeAllForUser(userAddress: string): Promise<void> {
-        await this.ensureInit()
-        if (this.useRedis && this.redis) {
-            const key = `${REVOKED_USER_PREFIX}${userAddress}`
-            await this.redis.set(key, 'all', 'EX', REVOKED_USER_TTL_SEC)
-                .catch((err) => logger.error('[TOKEN_REVOCATION] Failed to revoke user', { error: err.message }))
-        } else {
-            this.fallbackUserSet.add(userAddress)
-        }
-        logger.warn('[TOKEN_REVOCATION] All sessions revoked for user', { userAddress })
-    }
-
-    async isUserRevoked(userAddress: string): Promise<boolean> {
+        const correlation = correlationId()
         await this.ensureInit()
         if (this.useRedis && this.redis) {
             try {
-                const exists = await this.redis.exists(`${REVOKED_USER_PREFIX}${userAddress}`)
-                return exists === 1
+                await this.redis.set(`${REVOKED_USER_PREFIX}${userAddress}`, 'all', 'EX', REVOKED_USER_TTL_SEC)
             } catch {
-                return this.fallbackUserSet.has(userAddress)
+                recordOutcome('cache_stale', 'user', 'write', 'redis', correlation)
+                return
+            }
+            recordOutcome('success', 'user', 'write', 'redis', correlation)
+        } else {
+            this.fallbackUserSet.add(userAddress)
+            recordOutcome('success', 'user', 'write', 'memory', correlation)
+        }
+    }
+
+    async isUserRevoked(userAddress: string): Promise<boolean> {
+        return this.checkRevoked('user', userAddress)
+    }
+
+    private async checkRevoked(scope: 'token' | 'user', subject: string): Promise<boolean> {
+        const correlation = correlationId()
+        await this.ensureInit()
+        const fallback = scope === 'token' ? this.fallbackSet : this.fallbackUserSet
+        let store: 'redis' | 'memory' = 'memory'
+        let revoked = fallback.has(subject)
+        if (this.useRedis && this.redis) {
+            try {
+                const prefix = scope === 'token' ? REVOKED_PREFIX : REVOKED_USER_PREFIX
+                revoked = await this.redis.exists(`${prefix}${subject}`) === 1
+                store = 'redis'
+            } catch {
+                // The existing fallback decision is retained; it may be stale.
+                recordOutcome('cache_stale', scope, 'check', 'redis', correlation)
             }
         }
-        return this.fallbackUserSet.has(userAddress)
+        if (revoked) recordOutcome('rejected', scope, 'check', store, correlation)
+        return revoked
     }
 
     async deinit(): Promise<void> {
