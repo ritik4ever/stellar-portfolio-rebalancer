@@ -122,7 +122,9 @@ describe('Concentration limit and volatility pause edge cases (SPR-2026-141/142/
         it('never duplicates side effects: evaluations are pure and stable', () => {
             const first = evaluatePartialFillConcentration(partialInput)
             const second = evaluatePartialFillConcentration(partialInput)
-            expect(second).toEqual(first)
+            const { evaluatedAt: _firstAt, ...firstStable } = first
+            const { evaluatedAt: _secondAt, ...secondStable } = second
+            expect(secondStable).toEqual(firstStable)
         })
     })
 

@@ -44,7 +44,6 @@ pub fn get_validated_price(
     reflector_client: &ReflectorClient,
 ) -> Option<PriceData> {
     let price_data = reflector_client.lastprice(&Asset::Stellar(asset.clone()))?;
-
     let coingecko_address: Option<Address> =
         env.storage().instance().get(&DataKey::CoinGeckoAddress);
     let oracle_config: OracleConfig = env

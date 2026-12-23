@@ -31,10 +31,13 @@ The allocation validator still enforces the service limit of 5,000 data rows and
 
 ## Validation and errors
 
-- The header must resolve both canonical fields.
+- The header must resolve both canonical fields (`asset`, `allocation_pct`), and may optionally include `issuer` (`issuer_id`, `issuerAccount`).
 - Asset cells must be non-empty and are normalized to uppercase.
 - Allocation cells must be finite numbers between 0 and 100.
-- Duplicate assets are combined before the portfolio total is checked.
+- Duplicate assets are combined before the portfolio total is checked, provided they do not specify conflicting issuer IDs.
+- Repeated rows for the same asset with conflicting issuer IDs, or an issuer ID that does not match the registered asset issuer, are rejected with row-level `issuer` errors.
+- Imports are atomic: if even a single row in a large import is invalid, no portfolio is created and the route returns HTTP 400 with `errors` and `meta` (`totalRows`, `validRows`, and optional `truncatedErrors`). Accepted imports return HTTP 201 with `{ portfolioId, status: "created", allocations }`.
+- When authentication is enabled (`AUTH_ENABLED=true`), `POST /api/v1/portfolio/import` requires a valid JWT and rejects requests attempting to import into another account (`403 FORBIDDEN`).
 - Allocations must total 100 percent, within the service tolerance.
 - Unknown, disabled, or quarantined assets are rejected.
 

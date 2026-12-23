@@ -258,6 +258,8 @@ impl PortfolioRebalancer {
         strategy: StrategyType,
         strategy_config: StrategyConfig,
     ) -> Result<u64, Error> {
+        strategies::validate_strategy(&strategy, &strategy_config)?;
+
         if !portfolio::validate_allocations(&target_allocations) {
             return Err(Error::InvalidAllocation);
         }
@@ -1381,9 +1383,6 @@ impl PortfolioRebalancer {
         let has_triggered = triggered.len() > 0;
         let portfolio_for_preview = if has_triggered {
             let adjusted = stop_loss::apply_stop_loss_adjustments(env, &triggered, &portfolio.target_allocations);
-            for (asset, price) in triggered.iter() {
-                stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
-            }
             let mut p = portfolio.clone();
             p.target_allocations = adjusted;
             p
@@ -1391,7 +1390,8 @@ impl PortfolioRebalancer {
             portfolio.clone()
         };
 
-        let preview = portfolio::build_rebalance_preview(env, &portfolio_for_preview, &reflector_client)?;
+        let (preview, accepted_quotes) =
+            portfolio::build_rebalance_preview_with_quotes(env, &portfolio_for_preview, &reflector_client)?;
 
         let mut current_prices = Map::new(env);
         for (asset, _) in portfolio.target_allocations.iter() {
@@ -1612,6 +1612,26 @@ impl PortfolioRebalancer {
         env.storage()
             .instance()
             .set(&DataKey::LastTimestamp, &current_time);
+
+        // Publish oracle decoding and stop-loss decision events only after the
+        // full outcome is committed, once per asset, so consumers can
+        // reconstruct each committed outcome exactly once.
+        for (asset, _) in portfolio.target_allocations.iter() {
+            if let Some(price_data) = accepted_quotes.get(asset.clone()) {
+                reflector::emit_price_decoded(
+                    env,
+                    portfolio_id,
+                    asset.clone(),
+                    reflector_address.clone(),
+                    env.ledger().sequence(),
+                    price_data.price,
+                    price_data.timestamp,
+                );
+            }
+        }
+        for (asset, price) in triggered.iter() {
+            stop_loss::emit_stop_loss_triggered(env, portfolio_id, asset.clone(), price);
+        }
 
         portfolio::emit_portfolio_rebalanced(env, portfolio_id, current_time);
         portfolio::emit_rebalance_committed(
