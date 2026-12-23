@@ -58,17 +58,27 @@ test.describe('PortfolioWizard Accessibility & Keyboard Flow', () => {
 
     // Mock the portfolio creation endpoint
     await page.route('**/api/v1/portfolio', async route => {
-      await route.fulfill({ 
-        json: { id: 'a11y-test-portfolio', allocations: { XLM: 100 } }, 
-        status: 200 
+      await route.fulfill({
+        json: {
+          success: true,
+          data: { id: 'a11y-test-portfolio', allocations: { XLM: 100 } },
+          error: null,
+          timestamp: new Date().toISOString(),
+        },
+        status: 200,
       });
     });
 
     // Mock the share endpoint
     await page.route('**/api/v1/portfolio/*/share', async route => {
       await route.fulfill({
-        json: { hash: 'a11y-share-hash', active: true },
-        status: 200
+        json: {
+          success: true,
+          data: { hash: 'a11y-share-hash', active: true },
+          error: null,
+          timestamp: new Date().toISOString(),
+        },
+        status: 200,
       });
     });
 

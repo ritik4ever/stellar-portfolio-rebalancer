@@ -144,6 +144,7 @@ exports[`RebalanceHistory > snapshots > matches snapshot in error state 1`] = `
               Failed to load rebalance history
             </span>
             <button
+              aria-busy="false"
               aria-label="Retry loading rebalance history"
               class="font-medium underline hover:no-underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500 rounded px-1 disabled:opacity-50"
               type="button"
@@ -428,7 +429,7 @@ exports[`RebalanceHistory > snapshots > matches snapshot with fetched history da
                         d="M12 6v6l4 2"
                       />
                     </svg>
-                    678 days ago
+                    706 days ago
                   </div>
                 </div>
                 <div

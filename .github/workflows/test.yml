@@ -51,6 +51,16 @@ jobs:
     name: Backend – shard ${{ matrix.shard }}/${{ matrix.total }}
     needs: validate-quarantine
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +96,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: backend-blob-${{ matrix.shard }}-of-${{ matrix.total }}
-          path: backend/.vitest-reports/
+          path: backend/.vitest-reports/*
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 7
 
   # ---------------------------------------------------------------------------
@@ -155,6 +167,10 @@ jobs:
       - name: Install frontend dependencies
         working-directory: frontend
         run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
 
       - name: Run frontend unit tests
         working-directory: frontend

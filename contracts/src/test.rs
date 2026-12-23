@@ -634,7 +634,7 @@ fn test_batch_rebalance_conversion_overflow_preserves_state_and_balances() {
     allocations.set(asset_a.clone(), 5_000);
     allocations.set(asset_b.clone(), 5_000);
     let mut asset_decimals = Map::new(&env);
-    asset_decimals.set(asset_a.clone(), 0);
+    asset_decimals.set(asset_a.clone(), 1);
     asset_decimals.set(asset_b.clone(), MAX_ASSET_DECIMALS);
     let portfolio_id = client.create_portfolio(
         &user,
@@ -8552,5 +8552,486 @@ fn test_target_weight_invariant_failure_is_atomic_across_withdraw() {
     assert_eq!(token2.balance(&contract_id), 100_0000000);
 
     assert_eq!(client.try_check_invariants(&pid), Ok(Ok(())));
+}
+
+// ── Reflector oracle decoding events (SPR-2026-434) ──────────────────────
+// ── Stop-loss trigger ordering and atomicity (SPR-2026-419 / 417) ───────
+// ── Strategy parameter validation atomicity (SPR-2026-422) ──────────────
+
+mod stale_after_fresh_reflector {
+    use crate::reflector::{Asset, PriceData};
+    use soroban_sdk::{contract, contractimpl, contracttype, Env, Symbol, Vec};
+
+    #[contracttype]
+    pub enum QuoteKey {
+        Price,
+        FreshCalls,
+        Calls,
+    }
+
+    #[contract]
+    pub struct StaleAfterFreshReflector;
+
+    #[contractimpl]
+    impl StaleAfterFreshReflector {
+        pub fn base(env: Env) -> Asset {
+            Asset::Other(Symbol::new(&env, "USD"))
+        }
+
+        pub fn assets(env: Env) -> Vec<Asset> {
+            Vec::new(&env)
+        }
+
+        pub fn decimals(_env: Env) -> u32 {
+            14
+        }
+
+        pub fn configure(env: Env, price: i128, fresh_calls: u32) {
+            env.storage().instance().set(&QuoteKey::Price, &price);
+            env.storage().instance().set(&QuoteKey::FreshCalls, &fresh_calls);
+            env.storage().instance().set(&QuoteKey::Calls, &0u32);
+        }
+
+        pub fn lastprice(env: Env, _asset: Asset) -> Option<PriceData> {
+            let price: i128 = env
+                .storage()
+                .instance()
+                .get(&QuoteKey::Price)
+                .unwrap_or(100_00000000000000i128);
+            let fresh_calls: u32 = env
+                .storage()
+                .instance()
+                .get(&QuoteKey::FreshCalls)
+                .unwrap_or(u32::MAX);
+            let calls: u32 = env
+                .storage()
+                .instance()
+                .get(&QuoteKey::Calls)
+                .unwrap_or(0);
+            env.storage().instance().set(&QuoteKey::Calls, &(calls + 1));
+            let timestamp = if calls < fresh_calls {
+                env.ledger().timestamp()
+            } else {
+                env.ledger()
+                    .timestamp()
+                    .saturating_sub(crate::reflector::REFLECTOR_PRICE_MAX_AGE_SECONDS + 1)
+            };
+            Some(PriceData { price, timestamp })
+        }
+
+        pub fn twap(env: Env, _asset: Asset, _records: u32) -> Option<i128> {
+            Some(
+                env.storage()
+                    .instance()
+                    .get(&QuoteKey::Price)
+                    .unwrap_or(100_00000000000000i128),
+            )
+        }
+    }
+}
+
+fn get_reflector_decoded_payloads(
+    env: &Env,
+) -> std::vec::Vec<(u64, Address, Address, u32, i128, u64)> {
+    all_events(env)
+        .into_iter()
+        .filter(|(_, topics, _)| {
+            topics.len() >= 2
+                && Symbol::try_from_val(env, &topics.get(0).unwrap())
+                    == Ok(Symbol::new(env, "reflector"))
+                && Symbol::try_from_val(env, &topics.get(1).unwrap())
+                    == Ok(Symbol::new(env, "decoded"))
+        })
+        .map(|(_, _, data)| {
+            <(u64, Address, Address, u32, i128, u64)>::try_from_val(env, &data)
+                .expect("reflector.decoded payload is (portfolio_id, asset, source, ledger, accepted_price, price_timestamp)")
+        })
+        .collect()
+}
+
+fn get_stop_loss_triggered_payloads(env: &Env) -> std::vec::Vec<(u64, Address, i128)> {
+    all_events(env)
+        .into_iter()
+        .filter(|(_, topics, _)| {
+            topics.len() >= 2
+                && Symbol::try_from_val(env, &topics.get(0).unwrap())
+                    == Ok(Symbol::new(env, "stop_loss"))
+                && Symbol::try_from_val(env, &topics.get(1).unwrap())
+                    == Ok(Symbol::new(env, "triggered"))
+        })
+        .map(|(_, _, data)| {
+            <(u64, Address, i128)>::try_from_val(env, &data)
+                .expect("stop_loss.triggered payload is (portfolio_id, asset, current_price)")
+        })
+        .collect()
+}
+
+fn host_event_pair_count(env: &Env, first: &str, second: &str) -> usize {
+    let first = Symbol::new(env, first);
+    let second = Symbol::new(env, second);
+    let host_events = env.host().get_events().unwrap().0;
+    let mut count = 0;
+    for host_event in host_events.iter() {
+        if let soroban_sdk::xdr::ContractEventBody::V0(v0) = &host_event.event.body {
+            let mut symbols: std::vec::Vec<Symbol> = std::vec::Vec::new();
+            for scval in v0.topics.iter().take(2) {
+                if let Ok(val) = Val::try_from_val(env, scval) {
+                    if let Ok(sym) = Symbol::try_from_val(env, &val) {
+                        symbols.push(sym);
+                    }
+                }
+            }
+            if symbols.len() == 2 && symbols[0] == first && symbols[1] == second {
+                count += 1;
+            }
+        }
+    }
+    count
+}
+
+fn event_topic_positions(env: &Env, first: &str, second: &str) -> std::vec::Vec<usize> {
+    let first = Symbol::new(env, first);
+    let second = Symbol::new(env, second);
+    all_events(env)
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (_, topics, _))| {
+            if topics.len() >= 2
+                && Symbol::try_from_val(env, &topics.get(0).unwrap()) == Ok(first.clone())
+                && Symbol::try_from_val(env, &topics.get(1).unwrap()) == Ok(second.clone())
+            {
+                Some(index)
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn test_reflector_oracle_decoding_events_match_committed_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10_000;
+        li.sequence_number = 77;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset1 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let asset2 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset1.clone(), 5000);
+    allocations.set(asset2.clone(), 5000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset1, &80_0000000, &String::from_str(&env, ""));
+    client.deposit(&pid, &asset2, &20_0000000, &String::from_str(&env, ""));
+
+    let portfolio = client.get_portfolio(&pid);
+    let ordered_assets: std::vec::Vec<Address> = portfolio
+        .target_allocations
+        .iter()
+        .map(|(asset, _)| asset)
+        .collect();
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = 15_000;
+    });
+    let expected_ledger = env.ledger().sequence();
+    let expected_time = env.ledger().timestamp();
+
+    client.execute_rebalance(&pid, &Map::new(&env));
+
+    // One decoded event per accepted asset quote, in ascending asset order.
+    let decoded = get_reflector_decoded_payloads(&env);
+    let decoded_positions = event_topic_positions(&env, "reflector", "decoded");
+    let rebalanced_positions = event_topic_positions(&env, "portfolio", "rebalanced");
+    let committed_positions = event_topic_positions(&env, "portfolio", "rebalance_committed");
+    assert_eq!(decoded.len(), ordered_assets.len());
+    for (index, entry) in decoded.iter().enumerate() {
+        assert_eq!(entry.0, pid);
+        assert_eq!(&entry.1, &ordered_assets[index]);
+        assert_eq!(entry.2, reflector_id);
+        assert_eq!(entry.3, expected_ledger);
+        assert_eq!(entry.4, MOCK_REFLECTOR_PRICE);
+        assert_eq!(entry.5, expected_time);
+    }
+
+    // Decoded events are emitted before the rebalance commit events.
+    assert_eq!(decoded_positions.len(), 2);
+    assert!(decoded_positions.iter().max().unwrap() < rebalanced_positions.iter().min().unwrap());
+    assert!(rebalanced_positions.iter().max().unwrap() < committed_positions.iter().min().unwrap());
+
+    // A rejected invocation emits no decoded event.
+    let res = client.try_execute_rebalance(&pid, &Map::new(&env));
+    assert_eq!(res, Err(Ok(Error::CooldownActive)));
+    assert_eq!(host_event_pair_count(&env, "reflector", "decoded"), 0);
+}
+
+#[test]
+fn test_stop_loss_trigger_event_matches_committed_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10_000;
+        li.sequence_number = 55;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset1 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let asset2 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset1.clone(), 5000);
+    allocations.set(asset2.clone(), 5000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset1, &20_0000000, &String::from_str(&env, ""));
+    client.deposit(&pid, &asset2, &80_0000000, &String::from_str(&env, ""));
+
+    let stop_price = 150_00000000000000i128;
+    client.set_stop_loss(&pid, &asset1, &stop_price);
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = 15_000;
+    });
+    client.execute_rebalance(&pid, &Map::new(&env));
+
+    let triggered = get_stop_loss_triggered_payloads(&env);
+    let decoded_positions = event_topic_positions(&env, "reflector", "decoded");
+    let stop_positions = event_topic_positions(&env, "stop_loss", "triggered");
+    let rebalanced_positions = event_topic_positions(&env, "portfolio", "rebalanced");
+    let committed_positions = event_topic_positions(&env, "portfolio", "rebalance_committed");
+    assert_eq!(triggered.len(), 1);
+    assert_eq!(triggered[0], (pid, asset1.clone(), MOCK_REFLECTOR_PRICE));
+
+    // Bounded exit: the stop-loss adjustment drove the committed trades.
+    let portfolio = client.get_portfolio(&pid);
+    assert_eq!(portfolio.current_balances.get(asset1.clone()).unwrap(), 0);
+    assert_eq!(
+        portfolio.current_balances.get(asset2.clone()).unwrap(),
+        100_0000000
+    );
+    assert_eq!(client.get_stop_loss(&pid, &asset1), Some(stop_price));
+
+    // Ordering: decoded quotes, then the trigger decision, then commit events.
+    assert_eq!(stop_positions.len(), 1);
+    assert!(decoded_positions.iter().max().unwrap() < stop_positions.iter().min().unwrap());
+    assert!(stop_positions.iter().max().unwrap() < rebalanced_positions.iter().min().unwrap());
+    assert!(rebalanced_positions.iter().max().unwrap() < committed_positions.iter().min().unwrap());
+}
+
+#[test]
+fn test_stop_loss_stale_quote_is_ignored_and_failure_is_atomic() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10_000;
+        li.sequence_number = 33;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id =
+        env.register_contract(None, stale_after_fresh_reflector::StaleAfterFreshReflector);
+    let mock = stale_after_fresh_reflector::StaleAfterFreshReflectorClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset1 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let asset2 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let token1 = TokenClient::new(&env, &asset1);
+    let token2 = TokenClient::new(&env, &asset2);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset1.clone(), 5000);
+    allocations.set(asset2.clone(), 5000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset1, &80_0000000, &String::from_str(&env, ""));
+    client.deposit(&pid, &asset2, &20_0000000, &String::from_str(&env, ""));
+
+    let stop_price = 50_00000000000000i128;
+    let stale_trigger_price = 40_00000000000000i128;
+    client.set_stop_loss(&pid, &asset1, &stop_price);
+
+    // A stale quote alone never triggers stop-loss.
+    mock.configure(&stale_trigger_price, &0u32);
+    let portfolio = client.get_portfolio(&pid);
+    let reflector_client = ReflectorClient::new(&env, &reflector_id);
+    let triggered = env.as_contract(&contract_id, || {
+        crate::stop_loss::check_stop_losses(&env, pid, &portfolio, &reflector_client)
+    });
+    assert!(triggered.is_empty(), "stale quote must not trigger stop-loss");
+
+    // Fresh quote first (triggers), then stale quote during preview: the call
+    // fails atomically and emits no trigger or decoded event.
+    mock.configure(&stale_trigger_price, &1u32);
+    env.ledger().with_mut(|li| {
+        li.timestamp = 15_000;
+    });
+
+    let before = client.get_portfolio(&pid);
+    let user_asset1_before = token1.balance(&user);
+    let user_asset2_before = token2.balance(&user);
+    let contract_asset1_before = token1.balance(&contract_id);
+    let contract_asset2_before = token2.balance(&contract_id);
+
+    let res = client.try_execute_rebalance(&pid, &Map::new(&env));
+    assert_eq!(res, Err(Ok(Error::StaleOraclePrice)));
+
+    assert_eq!(client.get_portfolio(&pid), before);
+    assert_eq!(client.get_stop_loss(&pid, &asset1), Some(stop_price));
+    assert_eq!(client.try_check_invariants(&pid), Ok(Ok(())));
+    assert_eq!(token1.balance(&user), user_asset1_before);
+    assert_eq!(token2.balance(&user), user_asset2_before);
+    assert_eq!(token1.balance(&contract_id), contract_asset1_before);
+    assert_eq!(token2.balance(&contract_id), contract_asset2_before);
+    assert_eq!(contract_asset1_before, 80_0000000);
+    assert_eq!(contract_asset2_before, 20_0000000);
+    assert_eq!(host_event_pair_count(&env, "stop_loss", "triggered"), 0);
+    assert_eq!(host_event_pair_count(&env, "reflector", "decoded"), 0);
+}
+
+#[test]
+fn test_strategy_parameter_validation_failure_is_atomic() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10_000;
+        li.sequence_number = 21;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset1 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let asset2 = create_token_and_mint(&env, &admin, &user, 200_0000000);
+    let token1 = TokenClient::new(&env, &asset1);
+    let token2 = TokenClient::new(&env, &asset2);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset1.clone(), 5000);
+    allocations.set(asset2.clone(), 5000);
+    let asset_decimals = allocation_decimals(&env, &allocations, DEFAULT_ASSET_DECIMALS);
+
+    let valid_cfg = StrategyConfig {
+        interval_seconds: 3600,
+        volatility_threshold_bps: 500,
+        min_interval_seconds: 60,
+    };
+    let pid = client.create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Periodic,
+        &valid_cfg,
+    );
+    assert_eq!(pid, 1);
+    client.deposit(&pid, &asset1, &100_0000000, &String::from_str(&env, ""));
+    client.deposit(&pid, &asset2, &100_0000000, &String::from_str(&env, ""));
+    let before = client.get_portfolio(&pid);
+
+    let bad_periodic = StrategyConfig {
+        interval_seconds: 0,
+        ..valid_cfg.clone()
+    };
+    let res = client.try_create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Periodic,
+        &bad_periodic,
+    );
+    assert_eq!(res, Err(Ok(Error::InvalidCooldown)));
+
+    let bad_volatility_low = StrategyConfig {
+        volatility_threshold_bps: 0,
+        ..valid_cfg.clone()
+    };
+    let res = client.try_create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Volatility,
+        &bad_volatility_low,
+    );
+    assert_eq!(res, Err(Ok(Error::InvalidThreshold)));
+
+    let bad_volatility_high = StrategyConfig {
+        volatility_threshold_bps: 10_001,
+        ..valid_cfg.clone()
+    };
+    let res = client.try_create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Volatility,
+        &bad_volatility_high,
+    );
+    assert_eq!(res, Err(Ok(Error::InvalidThreshold)));
+
+    let bad_custom = StrategyConfig {
+        min_interval_seconds: 0,
+        ..valid_cfg.clone()
+    };
+    let res = client.try_create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Custom,
+        &bad_custom,
+    );
+    assert_eq!(res, Err(Ok(Error::InvalidCooldown)));
+
+    // Failed invocations leave storage valid and conserve all balances.
+    assert_eq!(client.get_portfolio(&pid), before);
+    assert_eq!(client.get_user_portfolio_count(&user.clone()), 1);
+    assert_eq!(client.try_check_invariants(&pid), Ok(Ok(())));
+    assert_eq!(token1.balance(&user), 100_0000000);
+    assert_eq!(token2.balance(&user), 100_0000000);
+    assert_eq!(token1.balance(&contract_id), 100_0000000);
+    assert_eq!(token2.balance(&contract_id), 100_0000000);
+
+    // Failed attempts consume no portfolio ID and leave storage usable.
+    let next_pid = client.create_portfolio_with_strategy(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+        &StrategyType::Custom,
+        &valid_cfg,
+    );
+    assert_eq!(next_pid, 2);
+    assert_eq!(client.get_portfolio(&next_pid).strategy, StrategyType::Custom);
 }
 

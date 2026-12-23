@@ -92,3 +92,71 @@ describe('getPublicShareView', () => {
         expect(await getPublicShareView('abc123')).toEqual({ status: 'not_found' })
     })
 })
+
+describe('resolvePublicShareBoundaryResponse (#2490)', () => {
+    beforeEach(() => {
+        vi.clearAllMocks()
+        shareState.share = {
+            hash: 'abc123',
+            portfolioId: 'portfolio-1',
+            userAddress: OWNER,
+            active: true,
+            createdAt: '2024-07-01T00:00:00Z',
+            expiresAt: '2099-01-01T00:00:00Z',
+        }
+        portfolioState.portfolio = {
+            id: 'portfolio-1',
+            name: 'Alpha Fund',
+            allocations: { BTC: 60, XLM: 40 },
+            totalValue: 42000,
+            threshold: 5,
+            lastRebalance: '2024-06-15T00:00:00Z',
+            createdAt: '2024-01-10T00:00:00Z',
+        }
+    })
+
+    it('preserves owner-approved read-only scope and expiry with revalidating cache headers', async () => {
+        const { resolvePublicShareBoundaryResponse, PUBLIC_SHARE_CACHE_CONTROL } = await loadPublicShare()
+        const response = await resolvePublicShareBoundaryResponse('abc123')
+
+        expect(response.httpStatus).toBe(200)
+        expect(response.cacheControl).toBe(PUBLIC_SHARE_CACHE_CONTROL)
+        expect(response.lookup.status).toBe('ok')
+        if (response.lookup.status !== 'ok') return
+        expect(response.lookup.view.scope).toBe('read_only')
+        expect(response.lookup.view.expiresAt).toBe('2099-01-01T00:00:00Z')
+        expect(JSON.stringify(response.lookup.view)).not.toContain(OWNER)
+    })
+
+    it('rejects a revoked share URL requested from cache with 410 and no-store', async () => {
+        const { resolvePublicShareBoundaryResponse, PUBLIC_SHARE_REVOKED_CACHE_CONTROL } = await loadPublicShare()
+
+        // First request succeeds while active.
+        const initial = await resolvePublicShareBoundaryResponse('abc123')
+        expect(initial.httpStatus).toBe(200)
+
+        // Owner revokes the share; a subsequent request (e.g. from cache) must be rejected.
+        shareState.share = { ...(shareState.share as object), active: false }
+        const afterRevoke = await resolvePublicShareBoundaryResponse('abc123')
+        expect(afterRevoke).toEqual({
+            httpStatus: 410,
+            cacheControl: PUBLIC_SHARE_REVOKED_CACHE_CONTROL,
+            lookup: { status: 'revoked' },
+        })
+    })
+
+    it('rejects an expired share URL with 410 and no-store', async () => {
+        shareState.share = {
+            ...(shareState.share as object),
+            expiresAt: '2020-01-01T00:00:00Z',
+        }
+        const { resolvePublicShareBoundaryResponse, PUBLIC_SHARE_REVOKED_CACHE_CONTROL } = await loadPublicShare()
+        const response = await resolvePublicShareBoundaryResponse('abc123')
+
+        expect(response).toEqual({
+            httpStatus: 410,
+            cacheControl: PUBLIC_SHARE_REVOKED_CACHE_CONTROL,
+            lookup: { status: 'expired', expiredAt: '2020-01-01T00:00:00Z' },
+        })
+    })
+})

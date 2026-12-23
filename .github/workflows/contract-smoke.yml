@@ -32,6 +32,9 @@ jobs:
           [ -n "$DEPLOYED" ] && [ "$LOCAL" != "$DEPLOYED" ] && { echo "::error::WASM hash mismatch: $LOCAL != $DEPLOYED"; exit 1; }
 
   soroban-testnet-smoke:
+    # Fork PRs cannot read repository secrets, so the testnet smoke test is only
+    # meaningful for branches in the upstream repository.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:

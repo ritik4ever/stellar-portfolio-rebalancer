@@ -308,7 +308,10 @@ export function evaluatePartialTradeDecision(params: EvaluatePartialTradeParams)
     } = params
 
     const postTradeBalances = calculatePostTradeBalances(initialBalances, trades, prices)
-    const { weights: postTradeWeights } = calculateActualWeights(postTradeBalances, prices)
+    const { weights: rawPostTradeWeights } = calculateActualWeights(postTradeBalances, prices)
+    const postTradeWeights = Object.fromEntries(
+        Object.entries(rawPostTradeWeights).map(([asset, weight]) => [asset, Number(weight.toFixed(2))])
+    )
     const residualWork = calculateResidualWork(postTradeBalances, targetAllocations, prices, trades)
 
     const executedTradesCount = trades.filter(t => t.status === 'executed' || t.executedAmount > 0).length

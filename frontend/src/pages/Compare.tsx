@@ -290,7 +290,7 @@ const Compare: React.FC<PortfolioCompareProps> = ({ onNavigate, publicKey }) => 
                     </tbody>
                   </table>
                   {compareData.timeRange?.from && (
-                    <p className="mt-4 text-xs text-gray-400 text-center">
+                    <p className="mt-4 text-xs text-gray-600 dark:text-gray-400 text-center">
                       Period: {new Date(compareData.timeRange.from).toLocaleDateString()} — {compareData.timeRange.to ? new Date(compareData.timeRange.to).toLocaleDateString() : 'Present'}
                     </p>
                   )}

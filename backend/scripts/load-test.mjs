@@ -40,7 +40,7 @@ function makeRequest() {
       const options = {
         hostname: urlInfo.hostname,
         port: urlInfo.port,
-        path: '/api/health',
+        path: '/health',
         method: 'GET',
         timeout: 5000,
       };
@@ -118,7 +118,7 @@ async function runLoadTest() {
   console.log('Starting load test...');
   console.log(`Duration: 5 minutes`);
   console.log(`Concurrent workers: ${CONCURRENT_REQUESTS}`);
-  console.log(`Target: ${BASE_URL}/api/health`);
+  console.log(`Target: ${BASE_URL}/health`);
   console.log('');
 
   await waitForBackendReady();
