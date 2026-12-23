@@ -1,4 +1,4 @@
-import { render, screen, fireEvent, cleanup } from "@testing-library/react";
+import { render, screen, fireEvent, cleanup, act } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import RealtimeStatusBanner from "./RealtimeStatusBanner";
 
@@ -143,6 +143,28 @@ describe("RealtimeStatusBanner – reconnect and status recovery (SPR-2026-350)"
     rerender(<RealtimeStatusBanner />);
     expect(screen.getByText(/live updates/i)).toBeInTheDocument();
   });
+
+  it("re-enables Retry after a bounded wait when the connection state does not change", () => {
+    vi.useFakeTimers();
+    try {
+      const reconnect = vi.fn();
+      mockUseRealtimeConnection.mockReturnValue(connection({ state: "disconnected", reconnect }));
+      render(<RealtimeStatusBanner />);
+
+      const retry = screen.getByRole("button", { name: /retry/i });
+      fireEvent.click(retry);
+      fireEvent.click(retry);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      expect(retry).toBeDisabled();
+
+      act(() => {
+        vi.advanceTimersByTime(5000);
+      });
+      expect(retry).not.toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("RealtimeStatusBanner – small screens and 200% text zoom (SPR-2026-349)", () => {
@@ -186,5 +208,19 @@ describe("RealtimeStatusBanner – small screens and 200% text zoom (SPR-2026-34
     fireEvent.click(retry);
     expect(reconnect).toHaveBeenCalledOnce();
     expect(screen.getByText(/live updates disconnected/i)).toBeInTheDocument();
+  });
+
+  it("keeps the retry countdown visible during scheduled reconnect backoff", () => {
+    mockUseRealtimeConnection.mockReturnValue(
+      connection({
+        state: "reconnecting",
+        reconnectInfo: { attempt: 2, maxAttempts: 5, nextRetryMs: 4000 },
+      }),
+    );
+    render(<RealtimeStatusBanner />);
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(screen.getByText(/retrying in about 4s/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /retry/i })).toBeEnabled();
   });
 });

@@ -84,6 +84,20 @@ function describeAssetIssuer(asset: { issuerAccount?: string; contractAddress?: 
     return canonicalIdentity(asset.issuerAccount) ?? canonicalIdentity(asset.contractAddress)
 }
 
+function conflictErrorForExistingAsset(
+    requestedSymbol: string,
+    requestedIssuer: string | null,
+    existing: { issuerAccount?: string; contractAddress?: string }
+): AssetRegistryConflictError {
+    const existingIssuer = describeAssetIssuer(existing)
+    if (existingIssuer && requestedIssuer && existingIssuer !== requestedIssuer) {
+        return new AssetRegistryConflictError(
+            `Asset code ${requestedSymbol} is already registered to issuer ${existingIssuer}; cannot register it to issuer ${requestedIssuer}`
+        )
+    }
+    return new AssetRegistryConflictError(`An asset with symbol ${requestedSymbol} already exists`)
+}
+
 
 
 export const assetRegistryService = {
@@ -257,27 +271,33 @@ export const assetRegistryService = {
         } = {}
     ): Promise<void> {
         const parsed = parseAssetCreatePayload(symbol, name, options)
+        const requestedIssuer = describeAssetIssuer(parsed)
         const existing = databaseService.getAssetBySymbol(parsed.symbol)
         if (existing) {
-            const existingIssuer = describeAssetIssuer(existing)
-            const requestedIssuer = describeAssetIssuer(parsed)
-            if (existingIssuer && requestedIssuer && existingIssuer !== requestedIssuer) {
-                throw new AssetRegistryConflictError(
-                    `Asset code ${parsed.symbol} is already registered to issuer ${existingIssuer}; cannot register it to issuer ${requestedIssuer}`
-                )
-            }
-            throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+            throw conflictErrorForExistingAsset(parsed.symbol, requestedIssuer, existing)
         }
         const flags = getFeatureFlags()
         const metadata = (flags.enableIssuerMetadata && parsed.issuerAccount)
             ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
             : undefined;
-        databaseService.addAsset(parsed.symbol, parsed.name, {
-            contractAddress: parsed.contractAddress,
-            issuerAccount: parsed.issuerAccount,
-            coingeckoId: parsed.coingeckoId,
-            issuerMetadata: metadata
-        })
+        try {
+            databaseService.addAsset(parsed.symbol, parsed.name, {
+                contractAddress: parsed.contractAddress,
+                issuerAccount: parsed.issuerAccount,
+                coingeckoId: parsed.coingeckoId,
+                issuerMetadata: metadata
+            })
+        } catch (error) {
+            if (error instanceof AssetRegistryConflictError) {
+                // Re-check after the metadata await: a concurrent insert can win
+                // the unique-symbol race. Report the conflicting identities then.
+                const conflicting = databaseService.getAssetBySymbol(parsed.symbol)
+                if (conflicting) {
+                    throw conflictErrorForExistingAsset(parsed.symbol, requestedIssuer, conflicting)
+                }
+            }
+            throw error
+        }
     },
 
     
@@ -292,16 +312,10 @@ export const assetRegistryService = {
         } = {}
     ): Promise<AssetRecord> {
         const parsed = parseAssetCreatePayload(symbol, name, options)
+        const requestedIssuer = describeAssetIssuer(parsed)
         const existing = databaseService.getAssetBySymbol(parsed.symbol)
         if (existing) {
-            const existingIssuer = describeAssetIssuer(existing)
-            const requestedIssuer = describeAssetIssuer(parsed)
-            if (existingIssuer && requestedIssuer && existingIssuer !== requestedIssuer) {
-                throw new AssetRegistryConflictError(
-                    `Asset code ${parsed.symbol} is already registered to issuer ${existingIssuer}; cannot register it to issuer ${requestedIssuer}`
-                )
-            }
-            throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+            throw conflictErrorForExistingAsset(parsed.symbol, requestedIssuer, existing)
         }
 
         const flags = getFeatureFlags()
@@ -309,14 +323,24 @@ export const assetRegistryService = {
             ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
             : undefined
 
-        databaseService.addAsset(parsed.symbol, parsed.name, {
-            contractAddress: parsed.contractAddress,
-            issuerAccount: parsed.issuerAccount,
-            coingeckoId: parsed.coingeckoId,
-            issuerMetadata: metadata,
-            verificationStatus: 'pending',
-            submittedBy: options.submittedBy
-        })
+        try {
+            databaseService.addAsset(parsed.symbol, parsed.name, {
+                contractAddress: parsed.contractAddress,
+                issuerAccount: parsed.issuerAccount,
+                coingeckoId: parsed.coingeckoId,
+                issuerMetadata: metadata,
+                verificationStatus: 'pending',
+                submittedBy: options.submittedBy
+            })
+        } catch (error) {
+            if (error instanceof AssetRegistryConflictError) {
+                const conflicting = databaseService.getAssetBySymbol(parsed.symbol)
+                if (conflicting) {
+                    throw conflictErrorForExistingAsset(parsed.symbol, requestedIssuer, conflicting)
+                }
+            }
+            throw error
+        }
 
         logger.info('[ASSET-REGISTRY] Unlisted asset submitted for verification', {
             symbol: parsed.symbol,

@@ -14,10 +14,17 @@ This guide explains where server state, local state, and realtime state live in 
 
 The status banner uses the latest confirmed connection state from the WebSocket
 context. When the connection drops during an active rebalance, it shows the
-reconnect attempt, keeps the **Retry** control operable, and ignores repeated
-clicks until the connection state changes so a reconnect is not sent twice.
+reconnect attempt and the scheduled retry countdown, keeps the **Retry** control
+operable, and ignores repeated clicks so a reconnect is not sent twice. **Retry**
+becomes enabled again after 5 seconds if the connection state does not change.
 On narrow screens (320 px) and at 200% text zoom the banner stays inside the
 viewport, wraps its text, and keeps the status label and **Retry** button visible.
+
+The banner tests cover provider-level execution events: a newer confirmed
+rebalance execution update survives reconnect recovery, and a stale event from
+the old connection does not overwrite it. A Playwright check at 320 px and 200%
+text zoom verifies that the banner and **Retry** stay inside the viewport and
+that **Retry** can be clicked.
 
 | **UI state**       | React `useState`     | Component          | Until unmount      | User interaction       |
 
