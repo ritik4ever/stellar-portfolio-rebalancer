@@ -60,6 +60,28 @@ describe('Portfolio API pagination boundary handling (SPR-2026-181)', () => {
             expect(page.nextCursor).not.toBeNull()
         })
 
+        it('does not leak raw cursor tokens in invalid_cursor pagination signals', async () => {
+            const signalSpy = vi.spyOn(await import('../utils/portfolioPagination.js'), 'recordPaginationSignal')
+            const app = express()
+            app.use(express.json())
+            app.use('/api', portfoliosRouter)
+
+            const leakedToken = 'secret-cursor-payload-123'
+            const res = await request(app).get(`/api/portfolios?cursor=${leakedToken}`)
+
+            expect(res.status).toBe(400)
+            expect(res.body.error.code).toBe('INVALID_CURSOR')
+            expect(signalSpy).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    outcome: 'invalid_cursor',
+                    state: 'blocked',
+                    context: expect.objectContaining({ hasCursor: true }),
+                }),
+            )
+            expect(JSON.stringify(signalSpy.mock.calls)).not.toContain(leakedToken)
+            signalSpy.mockRestore()
+        })
+
         it('final page returns newest items with nextCursor: null', async () => {
             const p1 = buildPortfolio('p1', '2026-01-01T10:00:00.000Z')
             const p2 = buildPortfolio('p2', '2026-01-02T10:00:00.000Z')

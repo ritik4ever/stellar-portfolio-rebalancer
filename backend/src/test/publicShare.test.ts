@@ -61,6 +61,42 @@ describe('getPublicShareView', () => {
         }
     })
 
+    it('rejects a revoked share even if a prior lookup succeeded and revocation is in tokenRevocationService', async () => {
+        const { getPublicShareView } = await loadPublicShare()
+        const first = await getPublicShareView('abc123', {
+            isRevokedHash: async () => false,
+        })
+        expect(first.status).toBe('ok')
+
+        const second = await getPublicShareView('abc123', {
+            isRevokedHash: async () => true,
+        })
+        expect(second).toEqual({ status: 'revoked' })
+    })
+
+    it('reports expired when expiresAt is in the past and ok when in the future', async () => {
+        shareState.share = {
+            ...(shareState.share as object),
+            expiresAt: '2025-01-01T00:00:00.000Z',
+        }
+        const { getPublicShareView } = await loadPublicShare()
+
+        expect(
+            await getPublicShareView('abc123', { nowMs: Date.parse('2025-01-02T00:00:00.000Z') }),
+        ).toEqual({ status: 'expired' })
+
+        const active = await getPublicShareView('abc123', {
+            nowMs: Date.parse('2024-12-31T00:00:00.000Z'),
+        })
+        expect(active.status).toBe('ok')
+    })
+
+    it('returns not_found for empty or whitespace share hashes without mutating state', async () => {
+        const { getPublicShareView } = await loadPublicShare()
+        expect(await getPublicShareView('')).toEqual({ status: 'not_found' })
+        expect(await getPublicShareView('   ')).toEqual({ status: 'not_found' })
+    })
+
     it('returns the portfolio snapshot with a masked owner', async () => {
         const { getPublicShareView } = await loadPublicShare()
         const result = await getPublicShareView('abc123')
