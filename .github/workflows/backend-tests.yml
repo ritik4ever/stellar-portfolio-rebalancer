@@ -53,6 +53,16 @@ jobs:
   backend-tests:
     name: Tests (shard ${{ matrix.shard }} of 4)
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     strategy:
       # Run every shard even if one fails so a single shard failure never masks
       # failures in the others.

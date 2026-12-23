@@ -27,7 +27,7 @@ test.describe('Visual Regression - Portfolio Creation', () => {
     await page.getByRole('button', { name: /Create Portfolio/i }).click();
     await expect(page.getByRole('heading', { name: /Create Portfolio/i })).toBeVisible({ timeout: 10000 });
 
-    await page.getByRole('button', { name: /Balanced/i }).click();
+    await page.getByRole('button', { name: /^Balanced/ }).first().click();
     await expect(page.getByText(/Allocations sum to 100% ✓/i)).toBeVisible({ timeout: 5000 });
 
     await page.waitForLoadState('networkidle');

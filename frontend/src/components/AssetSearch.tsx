@@ -434,7 +434,7 @@ const AssetSearch: React.FC<AssetSearchProps> = ({
                     />
                   ) : (
                     <div className={`w-8 h-8 rounded-full flex items-center justify-center text-sm font-bold text-white flex-shrink-0 ${
-                      asset.type === 'native' ? 'bg-blue-500' : 'bg-purple-500'
+                      asset.type === 'native' ? 'bg-blue-600' : 'bg-purple-600'
                     }`}>
                       {asset.symbol.slice(0, 2)}
                     </div>

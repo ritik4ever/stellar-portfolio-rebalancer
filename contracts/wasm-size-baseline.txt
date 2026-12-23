@@ -11,10 +11,10 @@
 #
 #   1. Build locally:
 #        cd contracts
-#        cargo build --target wasm32-unknown-unknown --release
+#        SOROBAN_SDK_BUILD_SYSTEM_SUPPORTS_SPEC_SHAKING_V2=1 cargo build --target wasm32v1-none --release
 #
 #   2. Measure the new size:
-#        wc -c < target/wasm32-unknown-unknown/release/portfolio_rebalancer.wasm
+#        wc -c < target/wasm32v1-none/release/portfolio_rebalancer.wasm
 #
 #   3. Replace the number on the BASELINE= line below with the new byte count.
 #
@@ -25,4 +25,4 @@
 # check was introduced. If CI reports that the baseline is wrong on the first
 # run, update it with the value from step 2 above.
 #
-BASELINE=57344
+BASELINE=134800

@@ -72,11 +72,11 @@
     "sha256": "c3ca5697d86963049adc2301ac48cf9c75419cbf05075820e1f58ba6ab143862"
   },
   {
-    "file": "009_price_history.down.sql",
+    "file": "016_price_history.down.sql",
     "sha256": "b33032724f91596cb42c498df6cc60e9cb47bf711ae1930b7a41b488ad59544c"
   },
   {
-    "file": "009_price_history.up.sql",
+    "file": "016_price_history.up.sql",
     "sha256": "013f49d9f4c9fafa7bc5858cf7f898538485edbc5eefed6503563218ead32471"
   },
   {
@@ -96,19 +96,19 @@
     "sha256": "9c4685a15874baa12f810d3b4d76c8c9c1829ea4d7fb30728be5a06575233549"
   },
   {
-    "file": "011_notification_delivery_metadata.down.sql",
+    "file": "017_notification_delivery_metadata.down.sql",
     "sha256": "42259bb4f2b70bbd554ce3db1a62d6f37c7c042204246e49d40b2792081fb61a"
   },
   {
-    "file": "011_notification_delivery_metadata.up.sql",
+    "file": "017_notification_delivery_metadata.up.sql",
     "sha256": "3e274ed8c8f411aa538dc1ceb39240b74ae56c9febe7d920680607f3c072816c"
   },
   {
-    "file": "011_rebalance_cost_metrics.down.sql",
+    "file": "018_rebalance_cost_metrics.down.sql",
     "sha256": "5760434f3e48c47c28e4be090296ec9b02b9f5822ead2fb8a337a3f4ba2be8b5"
   },
   {
-    "file": "011_rebalance_cost_metrics.up.sql",
+    "file": "018_rebalance_cost_metrics.up.sql",
     "sha256": "81de13521ba61016090ca7d20bdb97f758bdb1814a3f52507acb526df7b20776"
   },
   {
@@ -128,19 +128,19 @@
     "sha256": "a94d3942cc2e0983a363b72a6228865e86380b6fa1d4af384e336f9f106c47e1"
   },
   {
-    "file": "013_user_alerts.down.sql",
+    "file": "019_user_alerts.down.sql",
     "sha256": "1ea35f7df4d921a2ab57704d18e16840c9247a42024e506710e6ecc9b00fb9d9"
   },
   {
-    "file": "013_user_alerts.up.sql",
+    "file": "019_user_alerts.up.sql",
     "sha256": "2b4a4260697ba352cd1529e275f128ca3cbcb6cdfc6f60f6f1c1298826fb441c"
   },
   {
-    "file": "013_user_preferences.down.sql",
+    "file": "020_user_preferences.down.sql",
     "sha256": "7699eb3709ac6ae6e5fa7cbe44931346d911ea70765b55be8e0938c8e9724251"
   },
   {
-    "file": "013_user_preferences.up.sql",
+    "file": "020_user_preferences.up.sql",
     "sha256": "ae290645224918c9648dfdd032443ae4ae6dfe620299e41151ab40d81ae38b8a"
   },
   {

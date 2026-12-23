@@ -3,6 +3,7 @@ import {
     getAuthConfig,
     issueTokens,
     refreshTokens,
+    rotateRefreshToken,
     logout,
     revokeDeviceSession,
     issueChallenge,
@@ -105,15 +106,17 @@ router.post('/refresh', validateRequest(refreshTokenSchema, 400), async (req: Re
             return fail(res, 503, 'SERVICE_UNAVAILABLE', 'JWT auth not configured')
         }
         const { refreshToken } = req.body
-        const tokens = await refreshTokens(refreshToken)
-        if (!tokens) {
-            return fail(res, 401, 'UNAUTHORIZED', 'Invalid or expired refresh token')
+        const outcome = await rotateRefreshToken(refreshToken)
+        if (outcome.status !== 'rotated') {
+            return fail(res, 401, 'UNAUTHORIZED', 'Invalid or expired refresh token', {
+                reason: outcome.code,
+            })
         }
         return ok(res, {
-            accessToken: tokens.accessToken,
-            refreshToken: tokens.refreshToken,
-            expiresIn: tokens.expiresIn,
-            refreshExpiresIn: tokens.refreshExpiresIn
+            accessToken: outcome.tokens.accessToken,
+            refreshToken: outcome.tokens.refreshToken,
+            expiresIn: outcome.tokens.expiresIn,
+            refreshExpiresIn: outcome.tokens.refreshExpiresIn
         })
     } catch (error) {
         return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))

@@ -31,7 +31,7 @@ import { ok, fail } from '../utils/apiResponse.js'
 import { createPortfolioSchema, updatePortfolioSchema, updateAllocationsSchema, portfolioExportQuerySchema, rebalancePortfolioSchema, portfolioHistoryQuerySchema, portfolioRebalanceHistoryQuerySchema, rebalanceHistoryExportQuerySchema, exportScheduleSchema, createDraftSchema, updateDraftSchema, portfolioSummaryQuerySchema, batchRebalancePlansSchema, syncBalanceSchema } from './validation.js'
 import { applyAllocationEdit, markRebalanceActive, markRebalanceInactive } from '../services/portfolioPersistenceBoundary.js'
 import { buildPortfolioSummaries } from '../services/portfolioSummary.js'
-import { getPublicShareView } from '../services/publicShare.js'
+import { resolvePublicShareBoundaryResponse } from '../services/publicShare.js'
 import { OG_IMAGE_CONTENT_TYPE, renderPortfolioOgCard } from '../services/ogImage.js'
 import { ConflictError, type Portfolio } from '../types/index.js'
 
@@ -466,9 +466,10 @@ portfoliosRouter.get('/portfolio/share/:hash', async (req: Request, res: Respons
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
-        res.setHeader('Cache-Control', 'no-store')
-        const lookup = await getPublicShareView(hash)
+        const { lookup, cacheControl } = await resolvePublicShareBoundaryResponse(hash)
+        res.setHeader('Cache-Control', cacheControl)
         if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
+        if (lookup.status === 'expired') return fail(res, 410, 'GONE', 'This share link has expired')
         if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
 
         return ok(res, lookup.view)
@@ -491,10 +492,19 @@ portfoliosRouter.get('/portfolio/share/:hash/og.png', async (req: Request, res: 
             return fail(res, 400, 'VALIDATION_ERROR', 'Share hash required')
         }
 
-        res.setHeader('Cache-Control', 'no-store')
-        const lookup = await getPublicShareView(hash)
-        if (lookup.status === 'revoked') return fail(res, 410, 'GONE', 'This share link has been revoked')
-        if (lookup.status === 'not_found') return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        const { lookup, cacheControl } = await resolvePublicShareBoundaryResponse(hash)
+        if (lookup.status === 'revoked') {
+            res.setHeader('Cache-Control', cacheControl)
+            return fail(res, 410, 'GONE', 'This share link has been revoked')
+        }
+        if (lookup.status === 'expired') {
+            res.setHeader('Cache-Control', cacheControl)
+            return fail(res, 410, 'GONE', 'This share link has expired')
+        }
+        if (lookup.status === 'not_found') {
+            res.setHeader('Cache-Control', cacheControl)
+            return fail(res, 404, 'NOT_FOUND', 'Share link not found')
+        }
 
         const { portfolio, owner } = lookup.view
         const png = renderPortfolioOgCard({

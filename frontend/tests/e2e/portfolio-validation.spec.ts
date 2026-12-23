@@ -14,7 +14,7 @@ test.describe('Portfolio validation edge cases', () => {
     const input = page.locator('input[type="number"]').first()
     const submit = page.getByRole('button', { name: /Create Portfolio/i }).last()
 
-    await input.fill('95')
+    await input.fill('5')
     await expect(page.getByText(/under — add/i)).toBeVisible()
     await expect(submit).toBeDisabled()
 
@@ -22,7 +22,7 @@ test.describe('Portfolio validation edge cases', () => {
     await expect(page.getByText(/over — reduce allocations/i)).toBeVisible()
     await expect(submit).toBeDisabled()
 
-    await page.getByRole('button', { name: /Balanced/i }).click()
+    await page.getByRole('button', { name: /^Balanced/ }).first().click()
     await expect(page.getByText(/Allocations sum to 100%/i)).toBeVisible()
     await expect(submit).toBeEnabled()
   })
