@@ -81,7 +81,7 @@ async function serializeRefreshByTokenHash<T>(
  */
 export async function rotateRefreshToken(
   refreshToken: string,
-
+): Promise<RefreshTokenRotationOutcome> {
   const tokenHash = createHash('sha256').update(refreshToken).digest('hex');
 
   return serializeRefreshByTokenHash(tokenHash, async () => {
@@ -90,7 +90,43 @@ export async function rotateRefreshToken(
       return handleRefreshTokenReuse(refreshToken, tokenHash);
     }
 
+    // A live token whose family was already revoked must not be honoured.
+    if (row.family_id) {
+      const family = await getRefreshTokenFamily(row.family_id);
+      if (family?.revoked) {
+        await deleteRefreshTokenById(row.id).catch(() => {});
+        logger.warn('Refresh attempted with a token from a revoked family', {
+          userAddress: row.user_address,
+          familyId: row.family_id,
+        });
+        return {
+          status: 'revoked',
+          code: 'REFRESH_TOKEN_FAMILY_REVOKED',
+          familyId: row.family_id,
+          userAddress: row.user_address,
+        };
+      }
+    }
 
+    const secret = getJwtSecret();
+    let remainingTtlSec = getAuthConfig().refreshExpirySec;
+    try {
+      const decoded = jwt.verify(refreshToken, secret) as TokenPayload & {
+        jti?: string;
+      };
+      if (decoded.type !== 'refresh') {
+        return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
+      }
+      if (decoded.exp) {
+        remainingTtlSec = Math.max(0, decoded.exp - Math.floor(Date.now() / 1000));
+      }
+    } catch {
+      await deleteRefreshTokenById(row.id).catch(() => {});
+      return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
+    }
+
+    const familyId = row.family_id ?? generateRefreshTokenFamilyId();
+    const generation = (row.generation ?? 0) + 1;
 
     // Tokens minted before this feature have no family; adopt them into one so the
     // very next rotation is protected.
@@ -98,7 +134,9 @@ export async function rotateRefreshToken(
       await createRefreshTokenFamily(familyId, row.user_address);
     }
 
-
+    await tokenRevocationService.addRevokedToken(tokenHash, remainingTtlSec);
+    await recordRotatedRefreshToken(refreshToken, familyId, row.generation ?? 0, row.expires_at);
+    await deleteRefreshTokenById(row.id);
 
     const metadata: RefreshTokenMetadata = {
       ...(row.metadata || {}),
@@ -184,7 +222,7 @@ async function handleRefreshTokenReuse(
   const userAddress = verifyRefreshSubject(refreshToken);
   if (!userAddress) {
     logger.warn('Revoked refresh token failed signature verification — ignoring subject');
-    return;
+    return { status: 'invalid', code: 'INVALID_REFRESH_TOKEN' };
   }
 
   await deleteAllRefreshTokensForUser(userAddress);
