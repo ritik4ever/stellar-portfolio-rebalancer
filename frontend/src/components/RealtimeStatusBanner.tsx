@@ -13,7 +13,7 @@ const RealtimeStatusBanner: React.FC = () => {
     if (state === 'connected') {
         return (
             <div
-                className="fixed top-3 right-3 left-3 sm:left-auto z-40 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800 shadow-sm dark:border-green-800 dark:bg-green-950/60 dark:text-green-200"
+                className="pointer-events-none fixed top-3 right-3 z-40 rounded-2xl border border-green-200 bg-green-50 px-3 py-2 text-xs text-green-800 shadow-sm dark:border-green-800 dark:bg-green-950/60 dark:text-green-200"
                 role="status"
                 aria-live="polite"
                 title="Backend WebSocket is connected; live push updates are active when the server sends them."
@@ -64,13 +64,8 @@ const RealtimeStatusBanner: React.FC = () => {
     }
 
     return (
-        <div
-            className={`fixed top-3 right-3 left-3 sm:left-auto z-40 max-w-[calc(100vw-1.5rem)] rounded-2xl border px-3 py-2 text-xs shadow-sm ${barClass}`}
-            role="alert"
-            aria-live="assertive"
-            data-state={state}
-        >
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className={`pointer-events-none fixed top-3 right-3 z-40 rounded-2xl border px-3 py-2 text-xs shadow-sm ${barClass}`} role="alert" aria-live="assertive">
+            <div className="flex items-center gap-2">
                 <WifiOff className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="min-w-0 break-words font-medium">{label}</span>
                 {retrySeconds != null && !retrying && (
@@ -78,10 +73,8 @@ const RealtimeStatusBanner: React.FC = () => {
                 )}
                 <button
                     type="button"
-                    onClick={handleRetry}
-                    disabled={retryDisabled}
-                    aria-busy={retryDisabled}
-                    className={`ml-auto sm:ml-1 inline-flex max-w-full shrink-0 items-center gap-1 rounded-lg px-2 py-1 ring-1 transition-colors hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-60 ${buttonClass}`}
+                    onClick={reconnect}
+                    className={`pointer-events-auto ml-1 inline-flex items-center gap-1 rounded-lg px-2 py-1 ring-1 transition-colors hover:brightness-110 ${buttonClass}`}
                 >
                     <RefreshCw className="h-3 w-3 shrink-0" aria-hidden />
                     <span>Retry</span>

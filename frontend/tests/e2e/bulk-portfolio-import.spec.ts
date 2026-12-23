@@ -72,7 +72,7 @@ test.describe('BulkPortfolioImport – happy path', () => {
     await goToBulkImportTab(page)
 
     // Upload the valid CSV fixture
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     // File name preview should be visible
@@ -84,8 +84,10 @@ test.describe('BulkPortfolioImport – happy path', () => {
     // Click Import
     await page.getByRole('button', { name: /^Import$/i }).click()
 
-    // Assert no error alert is shown
-    await expect(page.locator('[role="alert"]')).not.toBeVisible()
+    // Assert no import error alert is shown (ignore global reconnect status alerts)
+    await expect(
+      page.getByRole('alert').filter({ hasText: /validation failed|import failed|internal server error/i }),
+    ).toHaveCount(0)
 
     // After success the component calls onImported and the page navigates back to
     // the dashboard (PortfolioSetup sets success=true then calls onNavigate('dashboard')).
@@ -105,7 +107,7 @@ test.describe('BulkPortfolioImport – happy path', () => {
   test('CSV preview appears after file is selected', async ({ page }) => {
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     // The component renders a preview box with the file content
@@ -155,27 +157,24 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(
       path.join(FIXTURES_DIR, 'row-errors-portfolio.csv'),
     )
 
     await page.getByRole('button', { name: /^Import$/i }).click()
 
-    // Top-level error alert should be visible
-    const alert = page.locator('[role="alert"]')
+    // Top-level error alert should be visible (ignore global reconnect status alerts)
+    const alert = page.getByRole('alert').filter({ hasText: /validation failed|import failed/i })
     await expect(alert).toBeVisible({ timeout: E2E_UI_TIMEOUT })
     await expect(alert).toContainText(/validation failed|import failed/i)
 
-    // "Validation details" section with per-row errors
+    // Row preview surfaces the per-row validation errors
     await expect(
-      page.getByRole('heading', { name: /Validation details/i }),
+      page.getByRole('heading', { name: /Row Preview & Validation/i }),
     ).toBeVisible()
 
-    // Row 3 error entry should appear
-    await expect(page.getByText(/row 3/i)).toBeVisible()
-    await expect(page.getByText(/allocation_pct/i)).toBeVisible()
-    await expect(page.getByText(/must be a number/i)).toBeVisible()
+    await expect(page.getByText(/allocation_pct must be a number/i)).toBeVisible()
   })
 
   test('top-level error when allocations do not sum to 100%', async ({
@@ -208,15 +207,15 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(
       path.join(FIXTURES_DIR, 'invalid-portfolio.csv'),
     )
 
     await page.getByRole('button', { name: /^Import$/i }).click()
 
-    // Top-level error alert must be visible
-    const alert = page.locator('[role="alert"]')
+    // Top-level error alert must be visible (ignore global reconnect status alerts)
+    const alert = page.getByRole('alert').filter({ hasText: /validation failed|import failed/i })
     await expect(alert).toBeVisible({ timeout: E2E_UI_TIMEOUT })
     await expect(alert).toContainText(/validation failed|import failed/i)
 
@@ -245,12 +244,12 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     await page.getByRole('button', { name: /^Import$/i }).click()
 
-    const alert = page.locator('[role="alert"]')
+    const alert = page.getByRole('alert').filter({ hasText: /import failed|internal server error/i })
     await expect(alert).toBeVisible({ timeout: E2E_UI_TIMEOUT })
     // The component shows err?.message or 'Import failed'
     await expect(alert).toContainText(/import failed|internal server error/i)
@@ -280,15 +279,15 @@ test.describe('BulkPortfolioImport – validation error paths', () => {
 
     await goToBulkImportTab(page)
 
-    const fileInput = page.locator('input[type="file"]')
+    const fileInput = page.locator('input[type="file"][accept*=".csv"]')
     await fileInput.setInputFiles(path.join(FIXTURES_DIR, 'valid-portfolio.csv'))
 
     const importBtn = page.getByRole('button', { name: /^Import$/i })
     await importBtn.click()
 
-    // While the request is pending the button text changes to "Importing…"
+    // While the request is pending the button text changes to "Importing..."
     await expect(
-      page.getByRole('button', { name: /Importing…/i }),
+      page.getByRole('button', { name: /Importing\.\.\./i }),
     ).toBeVisible()
 
     // Release the in-flight request

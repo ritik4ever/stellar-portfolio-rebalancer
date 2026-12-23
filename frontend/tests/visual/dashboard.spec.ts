@@ -21,7 +21,7 @@ test.describe('Visual Regression - Dashboard', () => {
 
     await expect(page.getByRole('heading', { name: /Portfolio Dashboard/i })).toBeVisible({ timeout: 15000 });
 
-    const analyticsTab = page.getByRole('button', { name: /Analytics/i });
+    const analyticsTab = page.getByRole('button', { name: /Analytics section/i });
     await expect(analyticsTab).toBeVisible({ timeout: 10000 });
     await analyticsTab.click();
 

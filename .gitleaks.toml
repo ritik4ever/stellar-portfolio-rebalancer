@@ -22,6 +22,10 @@ useDefault = true
     '''ghp_ABC1234567890''',
     '''ghp_secretToken123456''',
     '''SB3VABCDEFGHIJ123456789012345678901234567890123456789012''',
+    # Test-only placeholder webhook secret and wallet addresses used in unit tests
+    '''test-signing-secret-abc123''',
+    '''GABCD1234567890TEST(?:KEY1234567890)?''',
+    '''GZYXW9876543210TESTKEY9876543210''',
   ]
 
   # Generated dependency/build trees are not source inputs and can be very large.

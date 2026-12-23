@@ -67,11 +67,19 @@ function extractRowErrors(source: unknown): BulkImportRowError[] {
 function extractMeta(source: unknown): { totalRows?: number; validRows?: number } {
   if (!source || typeof source !== 'object') return {}
   const rec = source as Record<string, unknown>
-  const meta = rec.meta && typeof rec.meta === 'object' ? (rec.meta as Record<string, unknown>) : rec
-  return {
-    totalRows: typeof meta.totalRows === 'number' ? meta.totalRows : undefined,
-    validRows: typeof meta.validRows === 'number' ? meta.validRows : undefined,
+  const errorObj = rec.error && typeof rec.error === 'object' ? (rec.error as Record<string, unknown>) : null
+  const candidates = [rec.meta, errorObj?.meta, rec]
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== 'object') continue
+    const meta = candidate as Record<string, unknown>
+    if (typeof meta.totalRows === 'number' || typeof meta.validRows === 'number') {
+      return {
+        totalRows: typeof meta.totalRows === 'number' ? meta.totalRows : undefined,
+        validRows: typeof meta.validRows === 'number' ? meta.validRows : undefined,
+      }
+    }
   }
+  return {}
 }
 
 function extractMessage(source: unknown, fallback: string): string {
