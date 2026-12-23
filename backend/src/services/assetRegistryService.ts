@@ -1,11 +1,95 @@
+import { createHash } from 'node:crypto'
 import { databaseService } from './databaseService.js'
 import { issuerMetadataService } from './issuerMetadataService.js'
 import {
     AssetRegistryConflictError,
+    AssetRegistryValidationError,
     parseAssetCreatePayload
 } from './assetRegistryValidation.js'
 import { logger } from '../utils/logger.js'
+import { getCorrelationId } from '../utils/requestContext.js'
+import { redactString } from '../utils/secretRedactor.js'
 import { getFeatureFlags } from '../config/featureFlags.js'
+
+export type AssetReconciliationOutcome = 'success' | 'rejected' | 'delisted'
+
+export interface AssetReconciliationRecord {
+    event: 'asset_registry_reconciliation'
+    domain: 'asset_registry'
+    source: string
+    outcome: AssetReconciliationOutcome
+    reasonCode: string
+    canonicalCode: string
+    issuerIdentity: string
+    issuerType: 'classic' | 'contract' | 'native' | 'unknown'
+    correlationRef: string
+    statusFlags?: Record<string, string | number | boolean>
+}
+
+function asIssuer(value: unknown): string | undefined {
+    return typeof value === 'string' && value.trim() ? value.trim() : undefined
+}
+
+/** Deterministic, non-reversible reference for correlating logs without exposing raw IDs. */
+export function redactCorrelationId(correlationId?: unknown): string {
+    const raw = (typeof correlationId === 'string' && correlationId.trim()) || getCorrelationId() || ''
+    if (!raw) return 'none'
+    return `corr-${createHash('sha256').update(raw).digest('hex').slice(0, 8)}`
+}
+
+/** Classify a Stellar issuer/contract identity and mask anything that looks like a secret. */
+export function resolveIssuerIdentity(issuer?: unknown): {
+    issuerIdentity: string
+    issuerType: 'classic' | 'contract' | 'native' | 'unknown'
+} {
+    const raw = asIssuer(issuer)
+    if (!raw) return { issuerIdentity: 'none', issuerType: 'unknown' }
+    if (raw.toUpperCase() === 'XLM' || raw.toLowerCase() === 'native') {
+        return { issuerIdentity: 'native', issuerType: 'native' }
+    }
+    const safe = redactString(raw)
+    if (/^G[A-Z2-7]{55}$/.test(raw)) return { issuerIdentity: safe, issuerType: 'classic' }
+    if (/^C[A-Z2-7]{55}$/.test(raw)) return { issuerIdentity: safe, issuerType: 'contract' }
+    return { issuerIdentity: safe, issuerType: 'unknown' }
+}
+
+/** Emit a credential-safe reconciliation outcome record for operators. */
+export function recordAssetReconciliationOutcome(input: {
+    source: string
+    outcome: AssetReconciliationOutcome
+    reasonCode: string
+    canonicalCode?: unknown
+    issuer?: unknown
+    correlationId?: unknown
+    statusFlags?: Record<string, string | number | boolean>
+}): AssetReconciliationRecord {
+    const canonicalCode = redactString(
+        typeof input.canonicalCode === 'string' ? input.canonicalCode.trim().toUpperCase() : 'UNKNOWN'
+    ) || 'UNKNOWN'
+    const { issuerIdentity, issuerType } = resolveIssuerIdentity(input.issuer)
+    const record: AssetReconciliationRecord = {
+        event: 'asset_registry_reconciliation',
+        domain: 'asset_registry',
+        source: input.source,
+        outcome: input.outcome,
+        reasonCode: input.reasonCode,
+        canonicalCode,
+        issuerIdentity,
+        issuerType,
+        correlationRef: redactCorrelationId(input.correlationId),
+    }
+    if (input.statusFlags && Object.keys(input.statusFlags).length > 0) {
+        const safeFlags: Record<string, string | number | boolean> = {}
+        for (const [key, value] of Object.entries(input.statusFlags)) {
+            safeFlags[redactString(key)] = typeof value === 'string' ? redactString(value) : value
+        }
+        record.statusFlags = safeFlags
+    }
+    const message = `[ASSET-REGISTRY] reconciliation ${input.outcome}`
+    if (input.outcome === 'success') logger.info(record, message)
+    else logger.warn(record, message)
+    return record
+}
 
 const STALE_POLICY_MS = 24 * 60 * 60 * 1000 // 24 hours
 const QUARANTINE_POLICY_MS = 7 * 24 * 60 * 60 * 1000 // 7 days
@@ -182,6 +266,65 @@ export const assetRegistryService = {
         return map
     },
 
+    /** Read-only snapshot of enabled symbols; does not trigger auto-quarantine writes. */
+    getListedSymbolsSnapshot(): string[] {
+        return databaseService.listAssets(false)
+            .filter((a: any) => a.enabled && !a.isQuarantined)
+            .map((a: any) => a.symbol)
+    },
+
+    /**
+     * Reconcile one asset while a portfolio is loading and trace the outcome.
+     * `previouslyListed` distinguishes a mid-load delist from an unknown code.
+     * Does not change any returned validation errors or persisted state.
+     */
+    reconcileForPortfolioLoad(
+        symbol: string,
+        options: { previouslyListed?: boolean; correlationId?: unknown } = {}
+    ): { status: AssetReconciliationOutcome; reasonCode: string; asset?: AssetRecord } {
+        const canonicalCode = typeof symbol === 'string' ? symbol.trim().toUpperCase() : ''
+        const asset = canonicalCode ? this.getBySymbol(canonicalCode) : undefined
+        const issuer = asset?.issuerAccount ?? asset?.contractAddress
+        const statusFlags: Record<string, string | number | boolean> = {
+            enabled: asset?.enabled ?? false,
+            isQuarantined: asset?.isQuarantined ?? false,
+            stale: asset?.stale ?? true,
+        }
+        if (asset?.verificationStatus) statusFlags.verificationStatus = asset.verificationStatus
+
+        if (asset && asset.enabled && !asset.isQuarantined) {
+            const reasonCode = 'PORTFOLIO_LOAD_RECONCILED'
+            recordAssetReconciliationOutcome({
+                source: 'portfolio_load',
+                outcome: 'success',
+                reasonCode,
+                canonicalCode,
+                issuer,
+                correlationId: options.correlationId,
+                statusFlags,
+            })
+            return { status: 'success', reasonCode, asset }
+        }
+
+        const delisted = options.previouslyListed === true
+        const outcome: AssetReconciliationOutcome = delisted ? 'delisted' : 'rejected'
+        const reasonCode = delisted
+            ? 'ASSET_DELISTED_DURING_LOAD'
+            : asset
+                ? 'ASSET_UNAVAILABLE_FOR_PORTFOLIO_LOAD'
+                : 'ASSET_UNKNOWN'
+        recordAssetReconciliationOutcome({
+            source: 'portfolio_load',
+            outcome,
+            reasonCode,
+            canonicalCode,
+            issuer,
+            correlationId: options.correlationId,
+            statusFlags,
+        })
+        return { status: outcome, reasonCode, asset }
+    },
+
     async add(
         symbol: unknown,
         name: unknown,
@@ -191,20 +334,44 @@ export const assetRegistryService = {
             coingeckoId?: unknown
         } = {}
     ): Promise<void> {
-        const parsed = parseAssetCreatePayload(symbol, name, options)
-        if (databaseService.getAssetBySymbol(parsed.symbol)) {
-            throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+        try {
+            const parsed = parseAssetCreatePayload(symbol, name, options)
+            if (databaseService.getAssetBySymbol(parsed.symbol)) {
+                throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+            }
+            const flags = getFeatureFlags()
+            const metadata = (flags.enableIssuerMetadata && parsed.issuerAccount)
+                ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
+                : undefined;
+            databaseService.addAsset(parsed.symbol, parsed.name, {
+                contractAddress: parsed.contractAddress,
+                issuerAccount: parsed.issuerAccount,
+                coingeckoId: parsed.coingeckoId,
+                issuerMetadata: metadata
+            })
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.add',
+                outcome: 'success',
+                reasonCode: 'ASSET_ADDED',
+                canonicalCode: parsed.symbol,
+                issuer: parsed.issuerAccount ?? parsed.contractAddress,
+                statusFlags: { issuerMetadataFetched: Boolean(metadata) },
+            })
+        } catch (err) {
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.add',
+                outcome: 'rejected',
+                reasonCode: err instanceof AssetRegistryConflictError
+                    ? 'ASSET_CONFLICT'
+                    : err instanceof AssetRegistryValidationError
+                        ? 'VALIDATION_FAILED'
+                        : 'REGISTRY_OPERATION_FAILED',
+                canonicalCode: symbol,
+                issuer: asIssuer(options.issuerAccount) ?? asIssuer(options.contractAddress),
+                statusFlags: { error: err instanceof Error ? err.name : 'UnknownError' },
+            })
+            throw err
         }
-        const flags = getFeatureFlags()
-        const metadata = (flags.enableIssuerMetadata && parsed.issuerAccount)
-            ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
-            : undefined;
-        databaseService.addAsset(parsed.symbol, parsed.name, {
-            contractAddress: parsed.contractAddress,
-            issuerAccount: parsed.issuerAccount,
-            coingeckoId: parsed.coingeckoId,
-            issuerMetadata: metadata
-        })
     },
 
     
@@ -218,32 +385,57 @@ export const assetRegistryService = {
             submittedBy?: string
         } = {}
     ): Promise<AssetRecord> {
-        const parsed = parseAssetCreatePayload(symbol, name, options)
-        if (databaseService.getAssetBySymbol(parsed.symbol)) {
-            throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+        let submittedSymbol: string
+        try {
+            const parsed = parseAssetCreatePayload(symbol, name, options)
+            if (databaseService.getAssetBySymbol(parsed.symbol)) {
+                throw new AssetRegistryConflictError(`An asset with symbol ${parsed.symbol} already exists`)
+            }
+
+            const flags = getFeatureFlags()
+            const metadata = (flags.enableIssuerMetadata && parsed.issuerAccount)
+                ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
+                : undefined
+
+            databaseService.addAsset(parsed.symbol, parsed.name, {
+                contractAddress: parsed.contractAddress,
+                issuerAccount: parsed.issuerAccount,
+                coingeckoId: parsed.coingeckoId,
+                issuerMetadata: metadata,
+                verificationStatus: 'pending',
+                submittedBy: options.submittedBy
+            })
+
+            logger.info('[ASSET-REGISTRY] Unlisted asset submitted for verification', {
+                symbol: parsed.symbol,
+                issuerAccount: parsed.issuerAccount,
+                submittedBy: options.submittedBy
+            })
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.submitForVerification',
+                outcome: 'success',
+                reasonCode: 'SUBMITTED_FOR_VERIFICATION',
+                canonicalCode: parsed.symbol,
+                issuer: parsed.issuerAccount ?? parsed.contractAddress,
+                statusFlags: { verificationStatus: 'pending' },
+            })
+            submittedSymbol = parsed.symbol
+        } catch (err) {
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.submitForVerification',
+                outcome: 'rejected',
+                reasonCode: err instanceof AssetRegistryConflictError
+                    ? 'ASSET_CONFLICT'
+                    : err instanceof AssetRegistryValidationError
+                        ? 'VALIDATION_FAILED'
+                        : 'REGISTRY_OPERATION_FAILED',
+                canonicalCode: symbol,
+                issuer: asIssuer(options.issuerAccount) ?? asIssuer(options.contractAddress),
+                statusFlags: { error: err instanceof Error ? err.name : 'UnknownError' },
+            })
+            throw err
         }
-
-        const flags = getFeatureFlags()
-        const metadata = (flags.enableIssuerMetadata && parsed.issuerAccount)
-            ? await issuerMetadataService.getMetadata(parsed.issuerAccount)
-            : undefined
-
-        databaseService.addAsset(parsed.symbol, parsed.name, {
-            contractAddress: parsed.contractAddress,
-            issuerAccount: parsed.issuerAccount,
-            coingeckoId: parsed.coingeckoId,
-            issuerMetadata: metadata,
-            verificationStatus: 'pending',
-            submittedBy: options.submittedBy
-        })
-
-        logger.info('[ASSET-REGISTRY] Unlisted asset submitted for verification', {
-            symbol: parsed.symbol,
-            issuerAccount: parsed.issuerAccount,
-            submittedBy: options.submittedBy
-        })
-
-        return this.getBySymbol(parsed.symbol)!
+        return this.getBySymbol(submittedSymbol)!
     },
 
     /** Assets awaiting an admin decision, oldest submission first. */
@@ -255,18 +447,64 @@ export const assetRegistryService = {
 
     
     approveVerification(symbol: string, reviewedBy: string, notes?: string): AssetRecord {
-        const asset = this.requirePending(symbol, 'approved')
-        databaseService.setAssetVerification(asset.symbol, 'verified', { reviewedBy, notes })
-        logger.info('[ASSET-REGISTRY] Asset issuer verified', { symbol: asset.symbol, reviewedBy })
-        return this.getBySymbol(asset.symbol)!
+        let decidedSymbol: string
+        try {
+            const asset = this.requirePending(symbol, 'approved')
+            databaseService.setAssetVerification(asset.symbol, 'verified', { reviewedBy, notes })
+            logger.info('[ASSET-REGISTRY] Asset issuer verified', { symbol: asset.symbol, reviewedBy })
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.approveVerification',
+                outcome: 'success',
+                reasonCode: 'ISSUER_VERIFIED',
+                canonicalCode: asset.symbol,
+                issuer: asset.issuerAccount ?? asset.contractAddress,
+                statusFlags: { verificationStatus: 'verified' },
+            })
+            decidedSymbol = asset.symbol
+        } catch (err) {
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.approveVerification',
+                outcome: 'rejected',
+                reasonCode: err instanceof AssetVerificationError
+                    ? (err.message.includes('not found') ? 'ASSET_NOT_FOUND' : 'VERIFICATION_NOT_PENDING')
+                    : 'VERIFICATION_PERSISTENCE_FAILED',
+                canonicalCode: symbol,
+                statusFlags: { error: err instanceof Error ? err.name : 'UnknownError' },
+            })
+            throw err
+        }
+        return this.getBySymbol(decidedSymbol)!
     },
 
    
     rejectVerification(symbol: string, reviewedBy: string, notes?: string): AssetRecord {
-        const asset = this.requirePending(symbol, 'rejected')
-        databaseService.setAssetVerification(asset.symbol, 'rejected', { reviewedBy, notes })
-        logger.warn('[ASSET-REGISTRY] Asset issuer rejected', { symbol: asset.symbol, reviewedBy, notes })
-        return this.getBySymbol(asset.symbol)!
+        let decidedSymbol: string
+        try {
+            const asset = this.requirePending(symbol, 'rejected')
+            databaseService.setAssetVerification(asset.symbol, 'rejected', { reviewedBy, notes })
+            logger.warn('[ASSET-REGISTRY] Asset issuer rejected', { symbol: asset.symbol, reviewedBy, notes })
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.rejectVerification',
+                outcome: 'rejected',
+                reasonCode: 'ISSUER_REJECTED',
+                canonicalCode: asset.symbol,
+                issuer: asset.issuerAccount ?? asset.contractAddress,
+                statusFlags: { verificationStatus: 'rejected' },
+            })
+            decidedSymbol = asset.symbol
+        } catch (err) {
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.rejectVerification',
+                outcome: 'rejected',
+                reasonCode: err instanceof AssetVerificationError
+                    ? (err.message.includes('not found') ? 'ASSET_NOT_FOUND' : 'VERIFICATION_NOT_PENDING')
+                    : 'VERIFICATION_PERSISTENCE_FAILED',
+                canonicalCode: symbol,
+                statusFlags: { error: err instanceof Error ? err.name : 'UnknownError' },
+            })
+            throw err
+        }
+        return this.getBySymbol(decidedSymbol)!
     },
 
     requirePending(symbol: string, decision: string): AssetRecord {
@@ -283,11 +521,30 @@ export const assetRegistryService = {
     },
 
     remove(symbol: string): boolean {
-        return databaseService.removeAsset(symbol)
+        const before = databaseService.getAssetBySymbol(symbol)
+        const removed = databaseService.removeAsset(symbol)
+        recordAssetReconciliationOutcome({
+            source: 'asset_registry.remove',
+            outcome: removed ? 'delisted' : 'rejected',
+            reasonCode: removed ? 'ASSET_REMOVED' : 'ASSET_NOT_FOUND',
+            canonicalCode: symbol,
+            issuer: before?.issuerAccount ?? before?.contractAddress,
+        })
+        return removed
     },
 
     setEnabled(symbol: string, enabled: boolean): boolean {
-        return databaseService.setAssetEnabled(symbol, enabled)
+        const before = databaseService.getAssetBySymbol(symbol)
+        const ok = databaseService.setAssetEnabled(symbol, enabled)
+        recordAssetReconciliationOutcome({
+            source: 'asset_registry.setEnabled',
+            outcome: !ok ? 'rejected' : enabled ? 'success' : 'delisted',
+            reasonCode: !ok ? 'ASSET_NOT_FOUND' : enabled ? 'ASSET_ENABLED' : 'ASSET_DISABLED',
+            canonicalCode: symbol,
+            issuer: before?.issuerAccount ?? before?.contractAddress,
+            statusFlags: { enabled },
+        })
+        return ok
     },
 
     setQuarantined(symbol: string, quarantined: boolean): boolean {
@@ -298,6 +555,12 @@ export const assetRegistryService = {
         const asset = databaseService.getAssetBySymbol(symbol)
         if (!asset) {
             logger.error(`[ASSET-REGISTRY] Cannot refresh non-existent asset: ${symbol}`)
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.refreshAssetSource',
+                outcome: 'rejected',
+                reasonCode: 'ASSET_NOT_FOUND',
+                canonicalCode: symbol,
+            })
             return false
         }
 
@@ -333,6 +596,13 @@ export const assetRegistryService = {
 
             databaseService.setAssetFreshness(symbol, new Date().toISOString(), false)
             logger.info(`[ASSET-REGISTRY] Successfully refreshed source for asset: ${symbol}`)
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.refreshAssetSource',
+                outcome: 'success',
+                reasonCode: 'SOURCE_REFRESH_OK',
+                canonicalCode: symbol,
+                issuer: asset.issuerAccount ?? asset.contractAddress,
+            })
             return true
         } catch (error) {
             const errorMsg = error instanceof Error ? error.message : String(error)
@@ -346,6 +616,14 @@ export const assetRegistryService = {
                 databaseService.setAssetFreshness(symbol, lastRefreshed ?? new Date(0).toISOString(), true)
             }
 
+            recordAssetReconciliationOutcome({
+                source: 'asset_registry.refreshAssetSource',
+                outcome: 'rejected',
+                reasonCode: 'SOURCE_REFRESH_FAILED',
+                canonicalCode: symbol,
+                issuer: asset.issuerAccount ?? asset.contractAddress,
+                statusFlags: { quarantined: isQuarantineExpired },
+            })
             return false
         }
     },

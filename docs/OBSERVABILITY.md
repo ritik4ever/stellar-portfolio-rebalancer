@@ -567,3 +567,15 @@ the new policy to take effect.
    `336h` to `168h`) and wait one compaction cycle.
 5. If disk is critically full, stop new ingestion by scaling Promtail to 0 replicas
    while you resolve the root cause.
+
+## Asset registry reconciliation outcomes (#2473)
+
+`backend/src/services/assetRegistryService.ts` emits `[ASSET-REGISTRY] reconciliation
+<outcome>` (`event: "asset_registry_reconciliation"`) for `success`, `rejected` and
+`delisted` outcomes, including portfolio loads where a previously listed asset is
+delisted mid-load. Each record carries `canonicalCode`, redacted `issuerIdentity` /
+`issuerType`, `reasonCode`, safe `statusFlags` and a redacted `correlationRef`
+(`corr-<8-hex>` SHA-256 prefix). Raw `requestId` / `correlation_id` logger mixin
+fields are suppressed for these events. See
+[`backend/docs/asset-verification.md`](../backend/docs/asset-verification.md) for the
+field and reason-code reference.

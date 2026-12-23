@@ -33,6 +33,11 @@ function normalizeAssetCode(input: string): string {
   return input.trim().toUpperCase()
 }
 
+/** Read-only snapshot of listed symbols; avoids auto-quarantine writes on unrelated assets. */
+function listedSymbolsSnapshot(): Set<string> {
+  return new Set(assetRegistryService.getListedSymbolsSnapshot?.() ?? [])
+}
+
 function isFiniteNumber(n: unknown): n is number {
   return typeof n === 'number' && Number.isFinite(n)
 }
@@ -332,16 +337,24 @@ export async function* parseCsvStream(
   }
 }
 
-async function validateAssetCodes(assets: string[]): Promise<{ valid: Set<string>; errors: BulkImportRowError[] }> {
+async function validateAssetCodes(
+  assets: string[],
+  knownListedSymbols: Set<string> = new Set<string>(),
+): Promise<{ valid: Set<string>; errors: BulkImportRowError[] }> {
   // Validate against asset registry
   const valid = new Set<string>()
   const errors: BulkImportRowError[] = []
 
   // Asset codes in this project likely match registry symbols.
-  // We'll use assetRegistryService.getBySymbol.
+  // Reconcile each code so success, rejection and mid-load delisting are
+  // traced with a redacted correlation reference while errors stay unchanged.
   for (const asset of assets) {
     const sym = normalizeAssetCode(asset)
-    const rec = assetRegistryService.getBySymbol(sym)
+    const rec = assetRegistryService.reconcileForPortfolioLoad
+      ? assetRegistryService.reconcileForPortfolioLoad(sym, {
+          previouslyListed: knownListedSymbols.has(sym),
+        }).asset
+      : assetRegistryService.getBySymbol(sym)
     if (!rec) {
       errors.push({ row: 0, field: 'asset', message: `Invalid or unknown asset code: ${sym}` })
     } else if (!rec.enabled) {
@@ -359,8 +372,10 @@ async function validateAssetCodes(assets: string[]): Promise<{ valid: Set<string
 export async function validateAndBuildAllocations(params: {
   rows: AllocationInputRow[]
   initialRowErrors: BulkImportRowError[]
+  knownListedSymbols?: Set<string>
 }): Promise<BulkImportValidationError | { allocations: Record<string, number> }> {
   const { rows, initialRowErrors } = params
+  const knownListedSymbols = params.knownListedSymbols ?? listedSymbolsSnapshot()
 
   const errors: BulkImportRowError[] = [...initialRowErrors]
 
@@ -427,7 +442,7 @@ export async function validateAndBuildAllocations(params: {
     })
   }
 
-  const assetValidation = await validateAssetCodes(distinctAssets)
+  const assetValidation = await validateAssetCodes(distinctAssets, knownListedSymbols)
   // If validateAssetCodes errors have row=0, attach to the first occurrence for better frontend detail.
   const firstRowForAsset = (asset: string): number => {
     // best-effort: find from first valid rows
@@ -510,6 +525,7 @@ export async function buildAllocationsFromAnyPayload(params: {
   csvOptions?: CsvParseOptions
 }): Promise<{ format: 'csv' | 'json'; allocations?: Record<string, number>; validationError?: BulkImportValidationError }> {
   const { body, contentType, csvOptions } = params
+  const knownListedSymbols = listedSymbolsSnapshot()
   const format = guessFormat(body, contentType)
 
   if (format === 'json') {
@@ -528,7 +544,7 @@ export async function buildAllocationsFromAnyPayload(params: {
     }
 
     const { rows, errors } = coerceJsonRows(parsed.rows as any[])
-    const validated = await validateAndBuildAllocations({ rows, initialRowErrors: errors })
+    const validated = await validateAndBuildAllocations({ rows, initialRowErrors: errors, knownListedSymbols })
     if ('errors' in validated) return { format, validationError: validated }
     return { format, allocations: validated.allocations }
   }
@@ -536,7 +552,7 @@ export async function buildAllocationsFromAnyPayload(params: {
   // CSV
   const csvText = typeof body === 'string' ? body : (body?.csvText ?? '')
   const parsed = parseCsvText(csvText, csvOptions)
-  const validated = await validateAndBuildAllocations({ rows: parsed.rows, initialRowErrors: parsed.errors })
+  const validated = await validateAndBuildAllocations({ rows: parsed.rows, initialRowErrors: parsed.errors, knownListedSymbols })
   if ('errors' in validated) return { format, validationError: validated }
   return { format, allocations: validated.allocations }
 }
@@ -553,13 +569,14 @@ export async function buildAllocationsFromCsvStream(
 ): Promise<{ allocations?: Record<string, number>; validationError?: BulkImportValidationError }> {
   const rows: AllocationInputRow[] = []
   const initialRowErrors: BulkImportRowError[] = []
+  const knownListedSymbols = listedSymbolsSnapshot()
 
   for await (const result of parseCsvStream(source, options)) {
     if (result.error) initialRowErrors.push(result.error)
     if (result.row) rows.push(result.row)
   }
 
-  const validated = await validateAndBuildAllocations({ rows, initialRowErrors })
+  const validated = await validateAndBuildAllocations({ rows, initialRowErrors, knownListedSymbols })
   if ('errors' in validated) return { validationError: validated }
   return { allocations: validated.allocations }
 }
