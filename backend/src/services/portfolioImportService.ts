@@ -1,5 +1,4 @@
 import { assetRegistryService } from './assetRegistryService.js'
-import { logger } from '../utils/logger.js'
 
 export type AllocationInputRow = {
   asset: string
@@ -454,18 +453,31 @@ export async function validateAndBuildAllocations(params: {
   }
 
   if (errors.length > 0) {
+    const invalidRowIndices = new Set(
+      errors.filter((e) => e.row >= 2).map((e) => e.row),
+    )
+    const computedValidRows =
+      errors.some((e) => e.field === 'header' || e.field === 'csv' || e.field === 'rows')
+        ? 0
+        : Math.max(0, rows.length - invalidRowIndices.size)
+
     const truncatedCount = errors.length > MAX_REPORTED_ERRORS ? errors.length - MAX_REPORTED_ERRORS : 0
-    const cappedErrors = errors.length > MAX_REPORTED_ERRORS
-      ? [...errors.slice(0, MAX_REPORTED_ERRORS), { row: 0, field: 'summary', message: `+${truncatedCount} more errors` }]
-      : errors
+    const cappedErrors =
+      errors.length > MAX_REPORTED_ERRORS
+        ? [
+            ...errors.slice(0, MAX_REPORTED_ERRORS),
+            { row: 0, field: 'summary', message: `+${truncatedCount} more errors` },
+          ]
+        : errors
     return {
       code: 'VALIDATION_ERROR',
-      message: truncatedCount > 0
-        ? `Bulk import validation failed (${truncatedCount} additional errors not shown)`
-        : 'Bulk import validation failed',
+      message:
+        truncatedCount > 0
+          ? `Bulk import validation failed (${truncatedCount} additional errors not shown)`
+          : 'Bulk import validation failed',
       errors: cappedErrors,
       totalRows: rows.length,
-      validRows: rows.length - errors.length,
+      validRows: computedValidRows,
       truncatedErrors: truncatedCount > 0 ? truncatedCount : undefined,
     }
   }

@@ -45,6 +45,36 @@ describe('portfolioImportService - structured error array', () => {
     }
   })
 
+  it('diagnoses a large import with one invalid row and redacts secret-like correlation IDs', async () => {
+    const rows = Array.from({ length: 120 }, (_, idx) => ({
+      asset: idx === 50 ? '' : idx % 2 === 0 ? 'XLM' : 'USDC',
+      allocation_pct: idx % 2 === 0 ? 50 : 50,
+    }))
+    // Keep distinct asset count <= 10 by using XLM/USDC only
+    const normalizedRows = Array.from({ length: 120 }, (_, idx) =>
+      idx === 50
+        ? { asset: '', allocation_pct: 50 }
+        : { asset: idx % 2 === 0 ? 'XLM' : 'USDC', allocation_pct: 100 / 120 },
+    )
+
+    const result = await validateAndBuildAllocations({
+      rows: normalizedRows,
+      initialRowErrors: [],
+    })
+
+    expect('errors' in result).toBe(true)
+    if ('errors' in result) {
+      expect(result.totalRows).toBe(120)
+      expect(result.validRows).toBe(119)
+      expect(result.errors.some((e) => e.row === 52 && e.field === 'asset')).toBe(true)
+    }
+
+    const { redactCorrelationId } = await import('../api/bulkImportValidation.js')
+    const redacted = redactCorrelationId('Bearer sk-live-secret-value')
+    expect(redacted).toBe('corr-redacted')
+    expect(redacted).not.toContain('sk-live')
+  })
+
   it('continues validating remaining rows after one row fails', async () => {
     const rows = [
       { asset: 'XLM', allocation_pct: 50 },

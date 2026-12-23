@@ -3838,6 +3838,17 @@
         }
       }
     },
+    "/api/v1/portfolio/import": {
+      "post": {
+        "tags": ["Portfolio"],
+        "summary": "Bulk import portfolio allocations",
+        "description": "Imports JSON or CSV target allocations atomically, returning accepted allocations or row-level validation errors with a redacted correlationId.",
+        "responses": {
+          "201": { "description": "Portfolio imported with acceptedAllocations and correlationId" },
+          "400": { "description": "Validation error with row-level errors, meta.totalRows, meta.validRows, and redacted correlationId" }
+        }
+      }
+    },
     "/api/v1/backtest": {
       "post": {
         "tags": [
