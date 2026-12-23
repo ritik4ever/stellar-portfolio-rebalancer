@@ -31,6 +31,7 @@ It helps users maintain optimal asset allocation through automated rebalancing t
 * **Bounded Drift Thresholds** – Portfolio thresholds are constrained to 1%–50%; an out-of-range threshold is rejected atomically, so no portfolio, balance or configuration is changed.
 * **Admin-Gated Price Source** – Only the contract admin can change the oracle price source or its deviation bound; a rejected caller leaves the authorized oracle, balances and last accepted price unchanged.
 * **Bounded Quote Freshness** – Oracle quotes are accepted up to 1 hour old; an older quote is stale, its asset is skipped, and the rebalance is blocked with `StaleOraclePrice`.
+* **On-chain NAV Precision Boundaries** – `snapshot_nav` values integer token balances in integer 7-decimal USD units using checked `i128` arithmetic and truncation toward zero. Zero-balance assets contribute 0 without an oracle quote; a non-zero balance with no price fails explicitly with `MissingPrice` and stores no snapshot or event.
 * **Multi-Wallet Support** – Compatible with Freighter, Rabet, xBull, and other Stellar wallets.
 * **Real-Time Price Feeds** – Powered by Reflector oracles with API fallbacks.
 * **Risk Management** – Circuit breakers, concentration limits, and volatility detection.

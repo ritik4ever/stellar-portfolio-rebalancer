@@ -403,6 +403,32 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 - **Purpose:** Returns the current contract-level pause reason.
 - **Returns:** `PauseReason` (defaults to `PauseReason::None` if active).
 
+### `snapshot_nav(env: Env, portfolio_id: u64) -> Result<NavSnapshot, Error>`
+
+- **Purpose:** Computes the on-chain NAV for a portfolio and appends a snapshot to its history.
+- **Parameters:**
+  - `portfolio_id`: Portfolio to snapshot.
+- **Returns:** `Ok(NavSnapshot { usd_nav, sequence, timestamp })` where `usd_nav` is an integer value in 7-decimal USD units (`USD_AMOUNT_DECIMALS`), and `sequence`/`timestamp` come from the current ledger. Stores the snapshot in `DataKey::NavHistory(portfolio_id)` (capped at `MAX_NAV_SNAPSHOTS` = 100) and emits `("portfolio", "nav_snapshot")` with payload `(portfolio_id, usd_nav, sequence, timestamp)`.
+- **Precision boundaries (SPR-2026-411):**
+  - Non-zero balance: `balance * price / 10^(7 + asset_decimals)` with checked `i128` arithmetic and truncation toward zero per asset. Asset decimals default to `DEFAULT_ASSET_DECIMALS` (7) and are limited to `MAX_ASSET_DECIMALS` (18).
+  - Zero balance: contributes 0 and does not require an oracle price.
+  - Missing oracle price for a non-zero balance: returns `Error::MissingPrice` before storage or event emission.
+- **Errors:**
+  - `PortfolioNotFound` — the portfolio does not exist.
+  - `StaleData` — no Reflector oracle address is configured.
+  - `MissingPrice` — a non-zero balance has no oracle price.
+  - `InvalidPrice` — the oracle returned a non-positive price.
+  - `InvalidAssetDecimals` — stored asset decimals exceed `MAX_ASSET_DECIMALS`.
+  - `ArithmeticOverflow` — conversion or summation overflowed `i128`.
+
+### `get_nav_history(env: Env, portfolio_id: u64, limit: u32) -> Result<Vec<NavSnapshot>, Error>`
+
+- **Purpose:** Returns up to the latest `limit` stored NAV snapshots for a portfolio in chronological order.
+- **Parameters:**
+  - `portfolio_id`: Portfolio whose history is requested.
+  - `limit`: Maximum number of most-recent snapshots to return.
+- **Returns:** `Ok(Vec<NavSnapshot>)`, or `Err(Error::PortfolioNotFound)` when no V2 or legacy portfolio exists.
+
 ## Error Codes (`contracts/src/types.rs`)
 
 `Error` is declared with `#[repr(u32)]`, so values are stable numeric codes:

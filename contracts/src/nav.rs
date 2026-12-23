@@ -1,9 +1,44 @@
-use crate::types::{DataKey, Error, NavSnapshot, Portfolio};
-use soroban_sdk::{Env, Vec, Symbol, symbol_short};
+use crate::types::{DataKey, Error, NavSnapshot, Portfolio, DEFAULT_ASSET_DECIMALS};
+use soroban_sdk::{symbol_short, Address, Env, Map, Symbol, Vec};
 use crate::reflector::ReflectorClient;
-use crate::portfolio::calculate_portfolio_value;
+use crate::portfolio::checked_balance_to_value;
 
 pub const MAX_NAV_SNAPSHOTS: u32 = 100;
+
+/// Computes the on-chain NAV in integer USD units with `USD_AMOUNT_DECIMALS`
+/// (7) decimals.
+///
+/// Each non-zero balance contributes
+/// `balance * price / 10^(USD_AMOUNT_DECIMALS + asset_decimals)` using checked
+/// `i128` arithmetic and truncation toward zero. Zero-balance assets contribute
+/// zero and do not require a price. A non-zero balance with no validated oracle
+/// price returns `Error::MissingPrice`.
+pub fn calculate_nav_value(
+    env: &Env,
+    balances: &Map<Address, i128>,
+    asset_decimals: &Map<Address, u32>,
+    reflector_client: &ReflectorClient,
+) -> Result<i128, Error> {
+    let mut total_value = 0i128;
+
+    for (asset, balance) in balances.iter() {
+        if balance == 0 {
+            continue;
+        }
+
+        let decimals = asset_decimals
+            .get(asset.clone())
+            .unwrap_or(DEFAULT_ASSET_DECIMALS);
+        let price_data = crate::oracle::get_validated_price(env, &asset, reflector_client)
+            .ok_or(Error::MissingPrice)?;
+        let value = checked_balance_to_value(balance, price_data.price, decimals)?;
+        total_value = total_value
+            .checked_add(value)
+            .ok_or(Error::ArithmeticOverflow)?;
+    }
+
+    Ok(total_value)
+}
 
 pub fn snapshot_nav(env: &Env, portfolio_id: u64) -> Result<NavSnapshot, Error> {
     // Portfolios are persisted under the V2 (strategy-aware) key; fall back to
@@ -28,7 +63,7 @@ pub fn snapshot_nav(env: &Env, portfolio_id: u64) -> Result<NavSnapshot, Error> 
         .ok_or(Error::StaleData)?;
     let reflector_client = ReflectorClient::new(env, &reflector_address);
 
-    let total_value = calculate_portfolio_value(
+    let total_value = calculate_nav_value(
         env,
         &portfolio.current_balances,
         &portfolio.asset_decimals,

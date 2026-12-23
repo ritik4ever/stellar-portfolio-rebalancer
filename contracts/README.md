@@ -31,6 +31,24 @@ A non-positive price returns `InvalidPrice`, unsupported decimals return
 truncates toward zero; no floating-point conversion is used. Seven-decimal
 assets retain the existing conversion scale.
 
+## On-chain NAV precision boundaries
+
+`snapshot_nav` returns `usd_nav` in integer 7-decimal USD units
+(`USD_AMOUNT_DECIMALS`). Each balance in `current_balances` is an integer token
+base-unit amount:
+
+- Non-zero balance: `balance * price / 10^(7 + asset_decimals)`, with the
+  asset's configured decimals (default 7, max 18) and a 14-decimal price.
+- Zero balance: contributes 0 and does not require an oracle price.
+- Missing oracle price for a non-zero balance: returns
+  `Error::MissingPrice`; no snapshot is stored and no
+  `("portfolio", "nav_snapshot")` event is emitted.
+
+All arithmetic is checked `i128`; truncation is toward zero per asset, a
+non-positive price returns `InvalidPrice`, unsupported decimals return
+`InvalidAssetDecimals`, and overflow returns `ArithmeticOverflow`. Each stored
+snapshot records `usd_nav`, the ledger `sequence`, and the ledger `timestamp`.
+
 ## Toolchain
 
 The contract pins `soroban-sdk = "27.0.2"`. Use the pinned nightly toolchain
