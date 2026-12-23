@@ -245,6 +245,21 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
         message: string
     } | null>(null)
     const demoResetInFlightRef = React.useRef(false)
+    const demoResetDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const demoResetCancelledRef = useRef(false)
+
+    // Cancel the reset delay on unmount so the async reset never sets state
+    // after the dashboard is gone.
+    useEffect(() => {
+        demoResetCancelledRef.current = false
+        return () => {
+            demoResetCancelledRef.current = true
+            if (demoResetDelayRef.current) {
+                clearTimeout(demoResetDelayRef.current)
+                demoResetDelayRef.current = null
+            }
+        }
+    }, [])
 
     const closeDemoResetModal = useCallback(() => {
         if (resettingDemo) return
@@ -320,8 +335,10 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                 if (completed.includes(step.id)) continue
                 try {
                     await step.run()
+                    if (demoResetCancelledRef.current) return
                     completed.push(step.id)
                 } catch (error) {
+                    if (demoResetCancelledRef.current) return
                     console.error(`Demo reset failed at step "${step.id}":`, error)
                     const detail = error instanceof Error && error.message ? error.message : 'Unexpected error'
                     setDemoResetError({
@@ -332,12 +349,19 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                     return
                 }
             }
+            if (demoResetCancelledRef.current) return
             setDemoResetError(null)
-            await new Promise(resolve => setTimeout(resolve, 500))
+            await new Promise<void>(resolve => {
+                demoResetDelayRef.current = setTimeout(() => {
+                    demoResetDelayRef.current = null
+                    resolve()
+                }, 500)
+            })
+            if (demoResetCancelledRef.current) return
             setShowDemoResetConfirm(false)
         } finally {
             demoResetInFlightRef.current = false
-            setResettingDemo(false)
+            if (!demoResetCancelledRef.current) setResettingDemo(false)
         }
     }, [demoResetError, publicKey, queryClient])
 
