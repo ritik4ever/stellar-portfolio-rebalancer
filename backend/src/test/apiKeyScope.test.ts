@@ -19,6 +19,7 @@ import {
     type ApiKeyScope,
 } from '../db/apiKeyDb.js'
 import { requireApiKey, requireReadWrite, isMutatingMethod } from '../middleware/requireApiKey.js'
+import { tokenRevocationService } from '../services/tokenRevocation.js'
 
 vi.mock('../utils/logger.js', () => ({
     logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -71,6 +72,7 @@ describe('scoped API keys', () => {
 
     beforeEach(() => {
         app = makeApp()
+        tokenRevocationService._resetForTest()
     })
 
     describe('creation', () => {

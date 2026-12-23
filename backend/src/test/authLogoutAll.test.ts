@@ -61,7 +61,6 @@ describe('POST /api/auth/logout-all', () => {
         logoutMock.mockReset()
         verifyAccessTokenMock.mockReset()
 
-        // Default: make ok/fail write a real response so supertest doesn't hang
         failMock.mockImplementation((res, status, code, msg) => {
             res.status(status).json({ success: false, error: { code, message: msg } })
         })
@@ -106,7 +105,7 @@ describe('POST /api/auth/logout-all', () => {
             .send({})
 
         expect(res.status).toBe(200)
-        expect(logoutMock).toHaveBeenCalledWith(undefined, address)
+        expect(logoutMock).toHaveBeenCalledWith(undefined, address, 'valid-token')
     })
 
     it('uses the JWT address, not the body address', async () => {
@@ -117,9 +116,9 @@ describe('POST /api/auth/logout-all', () => {
         await request(app)
             .post('/api/auth/logout-all')
             .set('Authorization', 'Bearer valid-token')
-            .send({}) // no body address
+            .send({})
 
-        expect(logoutMock).toHaveBeenCalledWith(undefined, jwtAddress)
+        expect(logoutMock).toHaveBeenCalledWith(undefined, jwtAddress, 'valid-token')
     })
 
     it('returns 403 when body address does not match JWT address', async () => {
@@ -146,6 +145,6 @@ describe('POST /api/auth/logout-all', () => {
             .send({ address })
 
         expect(res.status).toBe(200)
-        expect(logoutMock).toHaveBeenCalledWith(undefined, address)
+        expect(logoutMock).toHaveBeenCalledWith(undefined, address, 'valid-token')
     })
 })

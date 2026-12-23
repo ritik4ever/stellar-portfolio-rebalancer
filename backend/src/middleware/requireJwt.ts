@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express'
 import jwt from 'jsonwebtoken'
 import { getAuthConfig } from '../services/authService.js'
+import { hashTokenForRevocation, tokenRevocationService } from '../services/tokenRevocation.js'
 import { fail } from '../utils/apiResponse.js'
 
 export interface JwtUser {
@@ -20,7 +21,7 @@ declare global {
     }
 }
 
-export function requireJwt(req: Request, res: Response, next: NextFunction): void {
+export async function requireJwt(req: Request, res: Response, next: NextFunction): Promise<void> {
     const authHeader = req.headers.authorization
     const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : undefined
     if (!token) {
@@ -40,13 +41,24 @@ export function requireJwt(req: Request, res: Response, next: NextFunction): voi
         return
     }
 
+    const tokenHash = hashTokenForRevocation(token)
+    const [tokenRevoked, userRevoked] = await Promise.all([
+        tokenRevocationService.isRevoked(tokenHash),
+        tokenRevocationService.isUserRevoked(verification.payload.sub),
+    ])
+
+    if (tokenRevoked || userRevoked) {
+        fail(res, 401, 'TOKEN_REVOKED', 'Access token has been revoked')
+        return
+    }
+
     req.user = { address: verification.payload.sub }
     next()
 }
 
 export function requireJwtWhenEnabled(req: Request, res: Response, next: NextFunction): void {
     if (!getAuthConfig().enabled) return next()
-    requireJwt(req, res, next)
+    void requireJwt(req, res, next)
 }
 
 function verifyAccessTokenWithRotation(token: string):
@@ -111,12 +123,6 @@ function isPreviousSecretWithinGracePeriod(previousSecret: string | undefined): 
     return Date.now() <= graceUntilMs
 }
 
-/**
- * Verify access token for WebSocket connections
- * Returns token payload with expiry info, or error details for hardened auth
- * @param token JWT access token from Authorization header or WebSocket query param
- * @returns verification result with payload (including exp) or error details
- */
 export function verifyAccessTokenForWebSocket(token: string):
     | { ok: true; payload: AccessJwtPayload; expiresAt: Date }
     | { ok: false; reason: 'expired' | 'invalid' | 'missing_secret'; message: string } {
@@ -142,6 +148,26 @@ export function verifyAccessTokenForWebSocket(token: string):
     return verifyWithSecretAndExp(token, previousSecret as string, skewSec)
 }
 
+export async function verifyAccessTokenForWebSocketAsync(token: string): Promise<
+    | { ok: true; payload: AccessJwtPayload; expiresAt: Date; tokenHash: string }
+    | { ok: false; reason: 'expired' | 'invalid' | 'revoked' | 'missing_secret'; message: string }
+> {
+    const base = verifyAccessTokenForWebSocket(token)
+    if (!base.ok) return base
+
+    const tokenHash = hashTokenForRevocation(token)
+    const [tokenRevoked, userRevoked] = await Promise.all([
+        tokenRevocationService.isRevoked(tokenHash),
+        tokenRevocationService.isUserRevoked(base.payload.sub),
+    ])
+
+    if (tokenRevoked || userRevoked) {
+        return { ok: false, reason: 'revoked', message: 'Token has been revoked' }
+    }
+
+    return { ...base, tokenHash }
+}
+
 function verifyWithSecretAndExp(token: string, secret: string, skewSec = 0):
     | { ok: true; payload: AccessJwtPayload; expiresAt: Date }
     | { ok: false; reason: 'expired' | 'invalid'; message: string } {
@@ -151,7 +177,6 @@ function verifyWithSecretAndExp(token: string, secret: string, skewSec = 0):
             return { ok: false, reason: 'invalid', message: 'Invalid token payload' }
         }
 
-        // Extract expiry from JWT
         const expiryTimestamp = decoded.exp ? decoded.exp * 1000 : null
         if (!expiryTimestamp) {
             return { ok: false, reason: 'invalid', message: 'Token missing exp claim' }

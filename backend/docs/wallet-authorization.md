@@ -61,6 +61,14 @@ or logged. Record retention classifies the audit decision only — it never
 authorizes, and clearing it falls back to the pre-existing `missing_challenge`
 rejection.
 
+## Revocation propagation boundary
+
+Wallet-signature login issues JWT access and refresh tokens; subsequent logout,
+device-session revocation, or rotated-token reuse propagates to
+`tokenRevocationService` so `requireJwt` rejects revoked access tokens (`401`
+`TOKEN_REVOKED`) and active WebSocket sessions close (`1008`). Challenge replay and
+expiry classifications above remain unchanged.
+
 ## Login persistence and concurrent attempts
 
 For the mounted `/api/auth/login` flow, a valid signature consumes the challenge

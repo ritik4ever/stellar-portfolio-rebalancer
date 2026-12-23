@@ -120,30 +120,34 @@ router.post('/refresh', validateRequest(refreshTokenSchema, 400), async (req: Re
     }
 })
 
-router.post('/logout', requireJwt, validateRequest(logoutSchema), async (req: Request, res: Response) => {
-    try {
-        const refreshToken = req.body?.refreshToken
-        const address = req.user?.address
-        await logout(refreshToken, address)
-        return ok(res, { message: 'Logged out' })
-    } catch (error) {
-        return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
-    }
-})
+router.post("/logout", requireJwt, validateRequest(logoutSchema), async (req: Request, res: Response) => {
+  try {
+    const refreshToken = req.body?.refreshToken;
+    const address = req.user?.address;
+    const authHeader = req.headers.authorization;
+    const accessToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
+    await logout(refreshToken, address, accessToken);
+    return ok(res, { message: "Logged out" });
+  } catch (error) {
+    return fail(res, 500, "INTERNAL_ERROR", getErrorMessage(error));
+  }
+});
 
-router.post('/logout-all', requireJwt, validateRequest(logoutAllSchema), async (req: Request, res: Response) => {
-    try {
-        const address = req.user!.address
-        const bodyAddress = req.body?.address
-        if (bodyAddress && typeof bodyAddress === 'string' && bodyAddress.trim() !== address) {
-            return fail(res, 403, 'FORBIDDEN', 'Address mismatch')
-        }
-        await logout(undefined, address)
-        return ok(res, { message: 'Logged out' })
-    } catch (error) {
-        return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
+router.post("/logout-all", requireJwt, validateRequest(logoutAllSchema), async (req: Request, res: Response) => {
+  try {
+    const address = req.user!.address;
+    const bodyAddress = req.body?.address;
+    if (bodyAddress && typeof bodyAddress === "string" && bodyAddress.trim() !== address) {
+      return fail(res, 403, "FORBIDDEN", "Address mismatch");
     }
-})
+    const authHeader = req.headers.authorization;
+    const accessToken = authHeader?.startsWith("Bearer ") ? authHeader.slice(7) : undefined;
+    await logout(undefined, address, accessToken);
+    return ok(res, { message: "Logged out" });
+  } catch (error) {
+    return fail(res, 500, "INTERNAL_ERROR", getErrorMessage(error));
+  }
+});
 
 // ── Stellar challenge-response authentication ────────────────────────────────
 
