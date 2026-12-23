@@ -8,7 +8,36 @@ import type { IdempotencyRecord } from '../types/index.js'
 let redis: Redis | null = null
 let redisAvailable: boolean | null = null
 let failoverActive = false
+let nextProbeAt = 0
+let probing = false
 
+/** Minimum wait between background recovery probes while on the DB store. */
+export const RECOVERY_PROBE_INTERVAL_MS = 30_000
+
+export type IdempotencyStoreStatus = 'primary' | 'failover'
+
+/**
+ * Re-checks Redis in the background while failed over. The client's `ready`
+ * event alone is not enough: no client exists if Redis was down at first use,
+ * and a command can fail without the connection dropping.
+ */
+function scheduleRecoveryProbe(): void {
+    if (probing || Date.now() < nextProbeAt) return
+    probing = true
+    void redisProbe.isAvailable()
+        .catch(() => false)
+        .then((available) => {
+            if (available && failoverActive) {
+                redisAvailable = true
+                failoverActive = false
+                logger.info('[IDEMPOTENCY-REDIS] Redis reachable again, deactivating DB failover')
+            }
+        })
+        .finally(() => {
+            nextProbeAt = Date.now() + RECOVERY_PROBE_INTERVAL_MS
+            probing = false
+        })
+}
 
 async function getRedis(): Promise<Redis | null> {
     if (redisAvailable === null) {
@@ -18,7 +47,10 @@ async function getRedis(): Promise<Redis | null> {
             redisAvailable = false
         }
     }
-    if (!redisAvailable) return null
+    if (!redisAvailable) {
+        if (failoverActive) scheduleRecoveryProbe()
+        return null
+    }
     if (!redis) {
         redis = new Redis(REDIS_URL, getRedisClientOptions({ maxRetriesPerRequest: 2 }))
         redis.on('error', () => {
@@ -45,6 +77,7 @@ function activateFailover(reason: string): void {
     if (!failoverActive) {
         failoverActive = true
         redisAvailable = false
+        nextProbeAt = Date.now() + RECOVERY_PROBE_INTERVAL_MS
         logger.warn('[IDEMPOTENCY-REDIS] Failover to DB-backed store activated', { reason })
     }
 }
@@ -53,7 +86,13 @@ export function isFailoverActive(): boolean {
     return failoverActive
 }
 
+/** Which store is currently serving idempotency lookups. */
+export function getIdempotencyStoreStatus(): IdempotencyStoreStatus {
+    return failoverActive ? 'failover' : 'primary'
+}
+
 export function resetFailover(): void {
+    nextProbeAt = 0
     failoverActive = false
     redisAvailable = null
 }

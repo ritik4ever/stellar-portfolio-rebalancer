@@ -1,16 +1,26 @@
 import { createHash } from 'node:crypto'
-import type { RequestHandler } from 'express'
+import type { RequestHandler, Response } from 'express'
 import {
+    dbClaimIdempotencyKey,
     dbGetIdempotencyResult,
+    dbReleaseIdempotencyClaim,
     dbStoreIdempotencyResult
 } from '../db/idempotencyDb.js'
 import {
+    getIdempotencyStoreStatus,
     redisGetIdempotencyResult,
     redisStoreIdempotencyResult
 } from '../services/idempotencyRedisStore.js'
 import { fail } from '../utils/apiResponse.js'
 import { stableStringify } from '../utils/helpers.js'
 import { logger } from '../utils/logger.js'
+
+const IN_PROGRESS_RETRY_AFTER_SECONDS = 5
+
+/** Reports which store served the request, without altering the replayed body. */
+function setStoreStatusHeader(res: Response): void {
+    res.set('Idempotency-Store-Status', getIdempotencyStoreStatus())
+}
 
 export const idempotencyMiddleware: RequestHandler = async (req, res, next) => {
     const key = req.headers['idempotency-key'] as string | undefined
@@ -36,16 +46,27 @@ export const idempotencyMiddleware: RequestHandler = async (req, res, next) => {
         .digest('hex')
 
     const existingRedis = await redisGetIdempotencyResult(scopedKey)
-    const existing = existingRedis ?? dbGetIdempotencyResult(scopedKey)
+    let existing = existingRedis ?? dbGetIdempotencyResult(scopedKey)
+    setStoreStatusHeader(res)
 
-    if (existing) {
-        if (existing.requestHash !== requestHash) {
+    let claimToken: string | undefined
+    let inProgressHash: string | undefined
+    if (!existing) {
+        const claim = dbClaimIdempotencyKey(scopedKey, requestHash)
+        if (claim.status === 'completed') existing = claim.record
+        else if (claim.status === 'in_progress') inProgressHash = claim.requestHash
+        else claimToken = claim.token
+    }
+
+    const storedHash = existing?.requestHash ?? inProgressHash
+    if (storedHash !== undefined) {
+        if (storedHash !== requestHash) {
             logger.warn('[IDEMPOTENCY] Key reuse with different payload', {
                 key,
                 method: req.method,
                 path: req.path,
                 user: requestUser,
-                storedHash: existing.requestHash,
+                storedHash,
                 newHash: requestHash,
             })
             fail(
@@ -57,21 +78,54 @@ export const idempotencyMiddleware: RequestHandler = async (req, res, next) => {
             )
             return
         }
+        if (!existing) {
+            res.set('Idempotency-Key', key)
+            res.set('Retry-After', String(IN_PROGRESS_RETRY_AFTER_SECONDS))
+            fail(
+                res,
+                409,
+                'CONFLICT',
+                'A request with this Idempotency-Key is still being processed',
+                { idempotencyKey: key, reason: 'Request in progress' }
+            )
+            return
+        }
         res.set('Idempotency-Replayed', 'true')
         res.set('Idempotency-Key', key)
         res.status(existing.statusCode).json(JSON.parse(existing.responseBody))
         return
     }
 
+    const releaseClaim = () => {
+        if (!claimToken) return
+        const token = claimToken
+        claimToken = undefined
+        try {
+            dbReleaseIdempotencyClaim(scopedKey, token)
+        } catch {
+            // The lease expires on its own
+        }
+    }
+
+    // Responses sent without res.json() are never recorded, so free the key.
+    let jsonSent = false
+    res.once('finish', () => {
+        if (!jsonSent) releaseClaim()
+    })
+
     const originalJson = res.json.bind(res)
     res.json = (body: unknown) => {
+        jsonSent = true
         try {
             dbStoreIdempotencyResult(
                 scopedKey, requestHash, req.method, req.path, res.statusCode, body
             )
-            redisStoreIdempotencyResult(
+            // Only after the result is durable: if storing throws, the claim
+            // stays and keeps blocking duplicates until its lease expires.
+            releaseClaim()
+            void redisStoreIdempotencyResult(
                 scopedKey, requestHash, req.method, req.path, res.statusCode, body
-            )
+            ).catch(() => undefined)
         } catch {
             // Never fail the actual request due to idempotency storage errors
         }

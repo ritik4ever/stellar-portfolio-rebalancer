@@ -122,6 +122,7 @@ Release changelog entries are generated into these sections:
 
 ## [Unreleased]
 
+- Duplicate `Idempotency-Key` requests that arrive while the original is still running, including during Redis failover, now get `409 CONFLICT` with `Retry-After` instead of executing twice; keyed responses report `Idempotency-Store-Status: primary | failover` (#2505).
 - Commit Reflector quotes and asset freshness together and preserve accepted quote ledgers on cached reads (#2027).
 - Capture a stable quote snapshot per rebalance plan and return zero trades when every asset is within the configured threshold (#2042, #2044).
 

@@ -79,11 +79,14 @@ vi.mock('../observability/sentry.js', () => ({
 vi.mock('../db/idempotencyDb.js', () => ({
     dbGetIdempotencyResult,
     dbStoreIdempotencyResult,
+    dbClaimIdempotencyKey: vi.fn(() => ({ status: 'claimed', token: 'test-token' })),
+    dbReleaseIdempotencyClaim: vi.fn(),
     dbCleanupExpiredIdempotencyKeys: vi.fn(),
     closeIdempotencyDb: vi.fn()
 }))
 
 vi.mock('../services/idempotencyRedisStore.js', () => ({
+    getIdempotencyStoreStatus: () => 'primary',
     redisGetIdempotencyResult,
     redisStoreIdempotencyResult
 }))

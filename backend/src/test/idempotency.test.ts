@@ -57,6 +57,9 @@ function mockReqRes(opts: {
             state.sentHeaders[name] = value
             return this
         },
+        once() {
+            return this
+        },
         json(body: unknown) {
             state.sentBody = body
             return this
