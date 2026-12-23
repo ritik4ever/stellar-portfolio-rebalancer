@@ -1,3 +1,4 @@
+import { setAssetFreshnessIfUnchanged } from "./assetRegistryFreshness.js";
 import Database from "better-sqlite3";
 import { mkdirSync } from "fs";
 import { dirname, join } from "path";
@@ -443,6 +444,9 @@ CREATE INDEX IF NOT EXISTS idx_backtest_records_created_at ON backtest_records(c
 export type AssetVerificationStatus = "pending" | "verified" | "rejected";
 
 export interface AssetDbRecord {
+  /** Internal row incarnation/change markers; not exposed by AssetRecord. */
+  registryCreatedAt: string;
+  registryUpdatedAt: string;
   symbol: string;
   name: string;
   contractAddress?: string;
@@ -460,6 +464,8 @@ export interface AssetDbRecord {
 }
 
 interface AssetDbRow {
+  created_at: string;
+  updated_at: string;
   symbol: string;
   name: string;
   contract_address: string | null;
@@ -477,6 +483,8 @@ interface AssetDbRow {
 }
 
 const ASSET_COLUMNS = [
+  "created_at",
+  "updated_at",
   "symbol",
   "name",
   "contract_address",
@@ -503,6 +511,8 @@ function assetRowToRecord(row: AssetDbRow): AssetDbRecord {
     }
   }
   return {
+    registryCreatedAt: row.created_at,
+    registryUpdatedAt: row.updated_at,
     symbol: row.symbol,
     name: row.name,
     contractAddress: row.contract_address ?? undefined,
@@ -1806,6 +1816,14 @@ export class DatabaseService {
       this.setAssetFreshness(symbol, new Date(input.nowMs).toISOString(), false);
       return decision;
     }).immediate();
+  }
+
+  setAssetFreshnessIfUnchanged(
+    expected: AssetDbRecord,
+    lastRefreshedAt: string,
+    isQuarantined: boolean,
+  ): boolean {
+    return setAssetFreshnessIfUnchanged(this.db, expected, lastRefreshedAt, isQuarantined);
   }
 
   setAssetFreshness(

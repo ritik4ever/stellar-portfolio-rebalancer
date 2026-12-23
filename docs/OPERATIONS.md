@@ -798,3 +798,11 @@ ROTATION_WORKER_KEY="$WORKER_KEY" ROTATION_ACTIVE_VERSION=v2 \
 ```
 
 Exit codes: `0` worker uses the active key (overlap reported via `"overlap": true`); `1` worker holds the previous/unknown key (restart or reload it); `2` missing or invalid input. Tests: `node --test deployment/deploy.test.mjs`.
+
+## Asset registry refresh reconciliation
+
+An asset code is a registry lookup key, not proof of issuer identity. Registry entries remain unique by symbol, but a refresh response is now committed only if the captured issuer/contract, source ID, enabled/quarantine/verification state, freshness, and existing row timestamps still match. The comparison and update run in one parameterized SQLite statement.
+
+If an administrator removes, replaces, delists, or changes an entry while its source request is pending, the stale request returns `success: false` and does not apply its freshness or quarantine result to the new state. Retry deliberately against the current registry entry when appropriate. Existing admin authentication and pending-verification rules remain unchanged; refreshes do not modify balances or portfolio ownership.
+
+The row markers use the database's existing millisecond timestamps. They detect ordinary replacement and policy changes but are not a monotonic revision: an identical remove/reinsert or change-and-restore within the same timestamp resolution cannot be distinguished. This change does not migrate the registry schema or claim multi-issuer support under one symbol.

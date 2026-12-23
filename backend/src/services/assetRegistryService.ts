@@ -331,7 +331,12 @@ export const assetRegistryService = {
                 }
             }
 
-            databaseService.setAssetFreshness(symbol, new Date().toISOString(), false)
+            // The network response belongs to this captured issuer/source. A
+            // concurrent removal, replacement or policy change invalidates it.
+            if (!databaseService.setAssetFreshnessIfUnchanged(asset, new Date().toISOString(), false)) {
+                logger.warn(`[ASSET-REGISTRY] Discarding stale refresh for changed asset: ${symbol}`)
+                return false
+            }
             logger.info(`[ASSET-REGISTRY] Successfully refreshed source for asset: ${symbol}`)
             return true
         } catch (error) {
@@ -343,7 +348,7 @@ export const assetRegistryService = {
 
             if (isQuarantineExpired) {
                 logger.warn(`[ASSET-REGISTRY] Quarantining asset ${symbol} due to failed refresh and expired freshness policy.`)
-                databaseService.setAssetFreshness(symbol, lastRefreshed ?? new Date(0).toISOString(), true)
+                databaseService.setAssetFreshnessIfUnchanged(asset, lastRefreshed ?? new Date(0).toISOString(), true)
             }
 
             return false
