@@ -1,8 +1,10 @@
 # Pre-existing npm lockfile advisories in backend and frontend tooling.
 # They are outside the contracts change scope and are waived until dependency
 # upgrades are scheduled.
+@stellar/stellar-sdk
 @storybook/addon-mcp
 @storybook/addon-vitest
+axios
 body-parser
 cross-spawn
 follow-redirects
@@ -19,3 +21,5 @@ undici
 vite
 ws
 zod
+# 2026-12: axios < 1.21.0 (GHSA-6746-99mh-37fc) is pinned at 1.20.0 by
+# @stellar/stellar-sdk 17.x; update when the SDK ships a patched axios.
