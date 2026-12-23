@@ -6,6 +6,16 @@ on:
 jobs:
   coverage:
     runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:7
+        ports:
+          - 6380:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
 
     steps:
       - uses: actions/checkout@v4
@@ -15,11 +25,17 @@ jobs:
           node-version-file: '.nvmrc'
 
       # Frontend coverage
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+
       - name: Frontend coverage
         working-directory: frontend
-        run: |
-          npm ci
-          npm run test:coverage
+        run: npm run test:coverage
 
       # Backend coverage
       - name: Backend coverage

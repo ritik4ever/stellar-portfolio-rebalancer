@@ -10,6 +10,15 @@ export default defineConfig({
   reporter: [['html', { outputFolder: 'playwright-a11y-report' }], ['list']],
   use: {
     baseURL: 'http://localhost:3000',
+    storageState: {
+      cookies: [],
+      origins: [
+        {
+          origin: 'http://localhost:3000',
+          localStorage: [{ name: 'onboarding-completed', value: '1' }],
+        },
+      ],
+    },
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
   },

@@ -404,6 +404,9 @@ describe('Mobile portfolio navigation (SPR-2026-090)', () => {
         await waitFor(() => {
             expect(testDoubles.invalidateQueries).toHaveBeenCalledTimes(2)
         })
+        await waitFor(() => {
+            expect(screen.queryByRole('button', { name: /^reset demo$/i })).not.toBeInTheDocument()
+        }, { timeout: 2000 })
 
         // 2. Delete my data duplicate submission guard
         let resolveDelete!: () => void

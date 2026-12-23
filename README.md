@@ -166,11 +166,9 @@ SMTP_FROM=your-email@gmail.com
 Other supported providers include SendGrid, Mailgun, and AWS SES.
 
 Test Notifications:
-
-Bash
-
-  -H "Content-Type: application/json" \
-  -d '{"userId": "YOUR_STELLAR_ADDRESS", "eventType": "rebalance"}'
+```bash
+curl -X POST http://localhost:3001/api/v1/notifications/test -H "Content-Type: application/json" -d '{"userId": "YOUR_STELLAR_ADDRESS"}'
+```
 
 Development
 Start your local development servers:

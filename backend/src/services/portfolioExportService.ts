@@ -72,6 +72,34 @@ export function buildExportCsv(history: RebalanceEvent[]): string {
     return `${head}\n${body}\n`
 }
 
+export class ExportSerializationError extends Error {
+    readonly code = 'EXPORT_SERIALIZATION_INTERRUPTED'
+    readonly attempts: number
+    readonly partialOutputDiscarded = true
+
+    constructor(message: string, attempts: number) {
+        super(message)
+        this.name = 'ExportSerializationError'
+        this.attempts = attempts
+    }
+}
+
+export interface PortfolioExportRecoveryOptions {
+    /** Maximum number of retry attempts after the initial serialization attempt. Defaults to 2. */
+    maxRetries?: number
+    /** Optional serializer override for testing or custom snapshot pipelines. */
+    serialize?: (
+        portfolio: Portfolio,
+        history: RebalanceEvent[],
+        format: 'json' | 'csv' | 'pdf',
+    ) => Promise<string | Buffer>
+}
+
+export type PortfolioExportSnapshotOutcome =
+    | { status: 'ok'; result: ExportResult; attempts: number }
+    | { status: 'not_found'; attempts: number }
+    | { status: 'unknown'; reason: string; attempts: number; partialOutputDiscarded: true }
+
 export async function buildExportPdf(
     portfolio: Portfolio,
     history: RebalanceEvent[],
@@ -80,9 +108,31 @@ export async function buildExportPdf(
     return new Promise((resolve, reject) => {
         const doc = new PDFDocument({ margin: 50 })
         const chunks: Buffer[] = []
-        doc.on('data', (chunk: Buffer) => chunks.push(chunk))
-        doc.on('end', () => resolve(Buffer.concat(chunks)))
-        doc.on('error', reject)
+        let ended = false
+        let settled = false
+
+        const fail = (err: unknown) => {
+            if (settled) return
+            settled = true
+            chunks.length = 0
+            reject(err instanceof Error ? err : new Error(String(err)))
+        }
+
+        doc.on('data', (chunk: Buffer) => {
+            if (!settled) chunks.push(chunk)
+        })
+        doc.on('end', () => {
+            ended = true
+            if (settled) return
+            settled = true
+            resolve(Buffer.concat(chunks))
+        })
+        doc.on('close', () => {
+            if (!ended && !settled) {
+                fail(new ExportSerializationError('PDF stream closed before serialization completed', 1))
+            }
+        })
+        doc.on('error', fail)
 
         const exportedAt = new Date().toISOString()
 
@@ -262,6 +312,75 @@ async function readConsistentSnapshot(
     )
 }
 
+async function serializePortfolioSnapshot(
+    portfolio: Portfolio,
+    history: RebalanceEvent[],
+    format: 'json' | 'csv' | 'pdf',
+): Promise<string | Buffer> {
+    if (format === 'json') {
+        const payload = buildExportJson(portfolio, history)
+        return JSON.stringify(payload, null, 2)
+    }
+
+    if (format === 'csv') {
+        return buildExportCsv(history)
+    }
+
+    let prices: Record<string, { price?: number }> = {}
+    try {
+        const reflector = new ReflectorService()
+        const p = await reflector.getCurrentPrices()
+        prices = p as Record<string, { price?: number }>
+    } catch (err) {
+        logger.warn('Export PDF: could not fetch prices', { error: err })
+    }
+    return buildExportPdf(portfolio, history, prices)
+}
+
+function contentTypeForFormat(format: 'json' | 'csv' | 'pdf'): string {
+    if (format === 'json') return 'application/json; charset=utf-8'
+    if (format === 'csv') return 'text/csv; charset=utf-8'
+    return 'application/pdf'
+}
+
+function isCompleteSerializedBody(body: string | Buffer, format: 'json' | 'csv' | 'pdf'): boolean {
+    if (typeof body === 'string') {
+        if (body.length === 0) return false
+        if (format === 'json') {
+            try {
+                JSON.parse(body)
+                return true
+            } catch {
+                return false
+            }
+        }
+        return body.endsWith('\n')
+    }
+    if (body.length === 0) return false
+    if (format === 'pdf') {
+        return body.subarray(0, 5).toString('ascii') === '%PDF-'
+    }
+    return true
+}
+
+/**
+ * Safely recovers a portfolio export snapshot using bounded retries when
+ * serialization is interrupted mid-file. Any partial output is discarded
+ * between attempts, and if all attempts fail an explicit `unknown` outcome is
+ * returned so callers never commit or deliver a truncated snapshot.
+ */
+export async function recoverPortfolioExportSnapshot(
+    portfolioId: string,
+    format: 'json' | 'csv' | 'pdf',
+    options: PortfolioExportRecoveryOptions = {},
+): Promise<PortfolioExportSnapshotOutcome> {
+    if (format !== 'json' && format !== 'csv' && format !== 'pdf') {
+        return { status: 'not_found', attempts: 0 }
+    }
+
+    const portfolio = await portfolioStorage.getPortfolio(portfolioId)
+    if (!portfolio) return { status: 'not_found', attempts: 0 }
+
 export async function getPortfolioExport(
     portfolioId: string,
     format: 'json' | 'csv' | 'pdf',
@@ -287,54 +406,62 @@ export async function getPortfolioExport(
     }
 
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
-    const safeId = id.slice(0, 8)
+    const safeId = portfolioId.slice(0, 8)
+    const maxRetries = Math.max(0, options.maxRetries ?? 2)
+    const maxAttempts = maxRetries + 1
+    const serialize = options.serialize ?? serializePortfolioSnapshot
 
-    if (format === 'json') {
-        const payload = buildExportJson(portfolio, history)
-        const body = JSON.stringify(payload, null, 2)
-        if (typeof body !== 'string' || body.length === 0) {
-            throw new AppError('Export serialization failed', 500, 'serializationError')
-        }
-        return {
-            contentType: 'application/json; charset=utf-8',
-            filename: `portfolio-${safeId}-export-${timestamp}.json`,
-            body
-        }
-    }
+    let lastReason = 'Serialization interrupted'
 
-    if (format === 'csv') {
-        const csv = buildExportCsv(history)
-        if (typeof csv !== 'string' || csv.length === 0) {
-            throw new AppError('Export serialization failed', 500, 'serializationError')
-        }
-        return {
-            contentType: 'text/csv; charset=utf-8',
-            filename: `portfolio-${safeId}-export-${timestamp}.csv`,
-            body: csv
-        }
-    }
-
-    if (format === 'pdf') {
-        let prices: Record<string, { price?: number }> = {}
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
         try {
-            const reflector = new ReflectorService()
-            const p = await reflector.getCurrentPrices()
-            prices = p as Record<string, { price?: number }>
+            const body = await serialize(portfolio, history, format)
+            if (!isCompleteSerializedBody(body, format)) {
+                throw new ExportSerializationError(
+                    `Incomplete ${format.toUpperCase()} export snapshot produced on attempt ${attempt}`,
+                    attempt,
+                )
+            }
+            return {
+                status: 'ok',
+                attempts: attempt,
+                result: {
+                    contentType: contentTypeForFormat(format),
+                    filename: `portfolio-${safeId}-export-${timestamp}.${format}`,
+                    body,
+                },
+            }
         } catch (err) {
-            logger.warn('Export PDF: could not fetch prices', { error: err })
-        }
-        const buffer = await buildExportPdf(portfolio, history, prices)
-        if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
-            throw new AppError('Export serialization failed', 500, 'serializationError')
-        }
-        return {
-            contentType: 'application/pdf',
-            filename: `portfolio-${safeId}-export-${timestamp}.pdf`,
-            body: buffer
+            lastReason = err instanceof Error ? err.message : String(err)
+            logger.warn('[EXPORT] Snapshot serialization interrupted; discarding partial output', {
+                portfolioId,
+                format,
+                attempt,
+                maxAttempts,
+                error: lastReason,
+            })
         }
     }
 
-    return null
+    return {
+        status: 'unknown',
+        reason: lastReason,
+        attempts: maxAttempts,
+        partialOutputDiscarded: true,
+    }
+}
+
+export async function getPortfolioExport(
+    portfolioId: string,
+    format: 'json' | 'csv' | 'pdf',
+    options?: PortfolioExportRecoveryOptions,
+): Promise<ExportResult | null> {
+    const outcome = await recoverPortfolioExportSnapshot(portfolioId, format, options)
+    if (outcome.status === 'not_found') return null
+    if (outcome.status === 'unknown') {
+        throw new ExportSerializationError(outcome.reason, outcome.attempts)
+    }
+    return outcome.result
 }
 
 /** Convenience wrapper that always requires an explicit principal. */
@@ -407,16 +534,17 @@ export function listDueExportSchedules(asOf?: string): ExportSchedule[] {
 
 export async function runScheduledExport(
     schedule: ExportSchedule,
+    recoveryOptions?: PortfolioExportRecoveryOptions,
 ): Promise<ScheduledExportRunResult> {
     try {
-        const result = await getPortfolioExport(
+        const outcome = await recoverPortfolioExportSnapshot(
             schedule.portfolioId,
             schedule.format,
-            undefined,
+            recoveryOptions,
             { trusted: true },
         )
 
-        if (!result) {
+        if (outcome.status === 'not_found') {
             // The portfolio is gone — disable rather than fail on every tick.
             dbUpsertExportSchedule({
                 portfolioId: schedule.portfolioId,
@@ -437,6 +565,23 @@ export async function runScheduledExport(
             })
             return { portfolioId: schedule.portfolioId, status: 'skipped', reason: 'portfolio_not_found' }
         }
+
+        if (outcome.status === 'unknown') {
+            const reason = `export_snapshot_unknown: ${outcome.reason}`
+            dbRecordExportScheduleRun(schedule.portfolioId, {
+                status: 'failed',
+                error: reason,
+                nextRunAt: nextRunFor(schedule.frequency),
+            })
+            logger.error('[EXPORT-SCHEDULE] Snapshot in unknown state after bounded retries — email skipped', {
+                portfolioId: schedule.portfolioId,
+                attempts: outcome.attempts,
+                error: outcome.reason,
+            })
+            return { portfolioId: schedule.portfolioId, status: 'failed', reason }
+        }
+
+        const result = outcome.result
 
         const body = typeof result.body === 'string' ? result.body : result.body.toString('utf8')
 

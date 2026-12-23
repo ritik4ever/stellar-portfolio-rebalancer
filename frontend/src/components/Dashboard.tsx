@@ -132,6 +132,11 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
         (!portfolios || portfolios.length === 0)
     )
 
+    // Empty state: connected wallet but no portfolios yet (first-time user)
+    const noPortfoliosYet = Boolean(
+        publicKey && (!portfolios || portfolios.length === 0) && !loading && !portfoliosLoadError
+    )
+
     const allocations = portfolioData?.allocations
     const allocationData = Array.isArray(allocations) ? allocations.map((alloc: any, index: number) => ({
         name: alloc.asset,
@@ -240,6 +245,21 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
         message: string
     } | null>(null)
     const demoResetInFlightRef = React.useRef(false)
+    const demoResetDelayRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const demoResetCancelledRef = useRef(false)
+
+    // Cancel the reset delay on unmount so the async reset never sets state
+    // after the dashboard is gone.
+    useEffect(() => {
+        demoResetCancelledRef.current = false
+        return () => {
+            demoResetCancelledRef.current = true
+            if (demoResetDelayRef.current) {
+                clearTimeout(demoResetDelayRef.current)
+                demoResetDelayRef.current = null
+            }
+        }
+    }, [])
 
     const closeDemoResetModal = useCallback(() => {
         if (resettingDemo) return
@@ -315,8 +335,10 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                 if (completed.includes(step.id)) continue
                 try {
                     await step.run()
+                    if (demoResetCancelledRef.current) return
                     completed.push(step.id)
                 } catch (error) {
+                    if (demoResetCancelledRef.current) return
                     console.error(`Demo reset failed at step "${step.id}":`, error)
                     const detail = error instanceof Error && error.message ? error.message : 'Unexpected error'
                     setDemoResetError({
@@ -327,12 +349,19 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
                     return
                 }
             }
+            if (demoResetCancelledRef.current) return
             setDemoResetError(null)
-            await new Promise(resolve => setTimeout(resolve, 500))
+            await new Promise<void>(resolve => {
+                demoResetDelayRef.current = setTimeout(() => {
+                    demoResetDelayRef.current = null
+                    resolve()
+                }, 500)
+            })
+            if (demoResetCancelledRef.current) return
             setShowDemoResetConfirm(false)
         } finally {
             demoResetInFlightRef.current = false
-            setResettingDemo(false)
+            if (!demoResetCancelledRef.current) setResettingDemo(false)
         }
     }, [demoResetError, publicKey, queryClient])
 
@@ -910,6 +939,31 @@ const Dashboard: React.FC<DashboardProps> = ({ onNavigate, publicKey }) => {
             <PriceTicker />
 
             <div className="p-4 sm:p-6 w-full max-w-7xl mx-auto min-w-0">
+                {noPortfoliosYet && (
+                    <section
+                        aria-labelledby="no-portfolios-title"
+                        className="mb-6 bg-white dark:bg-gray-800 rounded-xl p-6 shadow-sm text-center"
+                    >
+                        <h2 id="no-portfolios-title" className="text-2xl font-semibold text-gray-900 dark:text-white mb-2">
+                            No portfolios yet
+                        </h2>
+                        <p className="text-sm text-gray-600 dark:text-gray-400 mb-6">
+                            You don't have any portfolios yet. Create your first automated portfolio to start tracking and rebalancing on Stellar.
+                        </p>
+                        <div className="flex flex-col sm:flex-row items-center gap-3 justify-center">
+                            <button
+                                type="button"
+                                onClick={() => window.open('/docs/DEMO_WALKTHROUGH.md', '_blank')}
+                                className="border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-700 hover:bg-gray-50 text-gray-700 dark:text-gray-200 px-4 py-2 rounded-lg transition-colors"
+                            >
+                                Learn how to start
+                            </button>
+                        </div>
+                        <p className="mt-4 text-xs text-gray-400">
+                            You can also import/export portfolios, connect a wallet, or reset demo data from the header actions.
+                        </p>
+                    </section>
+                )}
                 {/* Section navigation. Wraps instead of overflowing at 320px / large text; each
                     control keeps a 44px touch target and exposes the current section. */}
                 <div className="mb-6 border-b border-gray-200 dark:border-gray-700">

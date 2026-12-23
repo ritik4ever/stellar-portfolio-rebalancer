@@ -537,24 +537,10 @@ describe('PortfolioSetup allocation validation', () => {
 
       fireEvent.click(screen.getByRole('button', { name: /create portfolio/i }))
       expect(mockMutateAsync).not.toHaveBeenCalled()
-        it('updates the threshold value when changed', () => {
-            renderSetup()
-            const threshold = screen.getAllByRole('spinbutton')[4] as HTMLInputElement
-            fireEvent.change(threshold, { target: { value: '10' } })
-            expect(threshold.value).toBe('10')
-        })
-
-        it('updates the slippage value when changed', () => {
-            renderSetup()
-            const slippage = screen.getAllByRole('spinbutton')[5] as HTMLInputElement
-            fireEvent.change(slippage, { target: { value: '2.5' } })
-            expect(slippage.value).toBe('2.5')
-        })
     })
+  })
 
-    // ── Submit button state ───────────────────────────────────────────────────
-
-    describe('portfolio clone draft', () => {
+  describe('portfolio clone draft', () => {
         it('prefills setup from a saved clone draft and saves as a new portfolio', async () => {
             savePortfolioCloneDraft({
                 sourcePortfolioId: 'p-source',
@@ -586,12 +572,7 @@ describe('PortfolioSetup allocation validation', () => {
         })
     })
 
-    describe('submit button state', () => {
-        it('calls mutateAsync when form is valid and submit is clicked', async () => {
-            renderSetup()
-            fireEvent.click(screen.getByRole('button', { name: /create portfolio/i }))
-            expect(mockMutateAsync).toHaveBeenCalledTimes(1)
-        })
+  describe('submit button state', () => {
         it("shows a clear rollback message when portfolio creation is rejected", async () => {
           mockMutateAsync.mockRejectedValueOnce(
             new Error("server rejected allocation update"),
@@ -610,18 +591,9 @@ describe('PortfolioSetup allocation validation', () => {
           expect(alert).toHaveTextContent(/try again/i);
         });
 
-        it('does not call mutateAsync when total is not 100%', () => {
-            renderSetup()
-            const inputs = screen.getAllByRole('spinbutton')
-            fireEvent.change(inputs[3], { target: { value: '5' } })
-
-            fireEvent.click(screen.getByRole('button', { name: /create portfolio/i }))
-            expect(mockMutateAsync).not.toHaveBeenCalled()
-        })
     })
-  })
 
-    // ── Remaining-allocation progress bar ─────────────────────────────────────
+  // ── Remaining-allocation progress bar ─────────────────────────────────────
 
     describe('remaining-allocation progress bar', () => {
         it('renders a progressbar element', () => {

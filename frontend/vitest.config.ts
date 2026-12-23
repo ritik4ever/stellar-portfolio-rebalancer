@@ -17,6 +17,19 @@ export default defineConfig({
         'src/components/**/*.{ts,tsx}',
         'src/hooks/**/*.{ts,tsx}'
       ],
+      exclude: [
+        '**/*.{test,spec}.{ts,tsx}',
+        '**/__tests__/**',
+        // Unreferenced legacy/demo modules are not part of the shipped app.
+        'src/components/Allocation_mock.tsx',
+        'src/components/ConnectionQualityIndicator.tsx',
+        'src/components/ErrorFallback.tsx',
+        'src/components/MarketMovers.tsx',
+        'src/components/PortfolioCard.tsx',
+        'src/components/Skeleton.tsx',
+        'src/hooks/usePortfolioFeed.ts',
+        'src/hooks/useReadinessHistory.ts'
+      ],
       thresholds: {
         lines: 70,
         functions: 70,

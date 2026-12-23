@@ -434,10 +434,10 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                   <div className="flex min-w-0 flex-col items-center flex-1 position-relative">
                     <div className={`w-8 h-8 sm:w-10 sm:h-10 shrink-0 rounded-full flex items-center justify-center font-bold text-sm transition-all duration-300 ${
                       isCompleted 
-                        ? 'bg-emerald-500 text-white shadow-lg shadow-emerald-500/20' 
+                        ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-500/20' 
                         : isActive 
                           ? 'bg-blue-600 text-white ring-4 ring-blue-100 dark:ring-blue-900 shadow-lg shadow-blue-500/20' 
-                          : 'bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 text-gray-400 dark:text-gray-500'
+                          : 'bg-white dark:bg-gray-800 border-2 border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400'
                     }`}>
                       {isCompleted ? <Check className="w-5 h-5" /> : stepNum}
                     </div>
@@ -607,13 +607,17 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                           placeholder="0"
                           min="0"
                           max="100"
+                          aria-label={`${item.asset} allocation percentage`}
                           className="w-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 pr-8 text-right font-semibold focus:outline-none focus:ring-2 focus:ring-blue-500"
                         />
-                        <span className="absolute right-3 top-2.5 text-gray-400 text-sm font-semibold">%</span>
+                        <span className="absolute right-3 top-2.5 text-gray-600 dark:text-gray-400 text-sm font-semibold">%</span>
                       </div>
                       <button
+                        type="button"
                         onClick={() => handleRemoveAsset(index)}
                         disabled={allocations.length <= 1}
+                        aria-label={`Remove ${item.asset} allocation`}
+                        title={`Remove ${item.asset} allocation`}
                         className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/20 rounded-lg transition-colors disabled:opacity-40 disabled:hover:bg-transparent"
                       >
                         <Trash2 className="w-5 h-5" />
@@ -669,10 +673,11 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                 {/* Threshold slider */}
                 <div className="bg-gray-50 dark:bg-gray-900/40 p-5 rounded-2xl border border-gray-100 dark:border-gray-800">
                   <div className="flex justify-between mb-2">
-                    <label className="font-bold text-sm">Drift Threshold</label>
+                    <label htmlFor="drift-threshold" className="font-bold text-sm">Drift Threshold</label>
                     <span className="text-blue-600 dark:text-blue-400 font-bold text-sm">{threshold}%</span>
                   </div>
                   <input
+                    id="drift-threshold"
                     type="range"
                     min="1"
                     max="20"
@@ -688,11 +693,12 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                 {/* Cooldown input */}
                 <div className="bg-gray-50 dark:bg-gray-900/40 p-5 rounded-2xl border border-gray-100 dark:border-gray-800">
                   <div className="flex justify-between mb-2">
-                    <label className="font-bold text-sm">Cooldown Period</label>
+                    <label htmlFor="cooldown-hours" className="font-bold text-sm">Cooldown Period</label>
                     <span className="text-blue-600 dark:text-blue-400 font-bold text-sm">{cooldown} Hours</span>
                   </div>
                   <div className="flex items-center gap-3">
                     <input
+                      id="cooldown-hours"
                       type="number"
                       min="1"
                       value={cooldown}
@@ -714,6 +720,7 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                       type="checkbox"
                       checked={autoRebalance}
                       onChange={(e) => setAutoRebalance(e.target.checked)}
+                      aria-label="Auto-rebalance"
                       className="sr-only peer"
                     />
                     <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 dark:peer-focus:ring-blue-800 rounded-full peer dark:bg-gray-700 peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all dark:border-gray-600 peer-checked:bg-blue-600"></div>
@@ -846,15 +853,15 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                   <h3 className="font-bold text-md border-b border-gray-200 dark:border-gray-800 pb-2">Automation Rules</h3>
                   <div className="grid grid-cols-2 gap-4 text-sm">
                     <div>
-                      <span className="text-xs text-gray-400 block uppercase tracking-wider font-semibold">Drift Threshold</span>
+                      <span className="text-xs text-gray-600 dark:text-gray-400 block uppercase tracking-wider font-semibold">Drift Threshold</span>
                       <span className="font-bold">{threshold}%</span>
                     </div>
                     <div>
-                      <span className="text-xs text-gray-400 block uppercase tracking-wider font-semibold">Cooldown Period</span>
+                      <span className="text-xs text-gray-600 dark:text-gray-400 block uppercase tracking-wider font-semibold">Cooldown Period</span>
                       <span className="font-bold">{cooldown} Hours</span>
                     </div>
                     <div className="col-span-2">
-                      <span className="text-xs text-gray-400 block uppercase tracking-wider font-semibold">Status</span>
+                      <span className="text-xs text-gray-600 dark:text-gray-400 block uppercase tracking-wider font-semibold">Status</span>
                       <span className={`inline-block px-2.5 py-0.5 rounded-full text-xs font-bold ${
                         autoRebalance 
                           ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400' 
@@ -903,18 +910,19 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
 
               {createdId && (
                 <div className="bg-gray-50 dark:bg-gray-900/40 p-4 rounded-xl border border-gray-100 dark:border-gray-800 font-mono text-sm max-w-sm mx-auto">
-                  <span className="text-xs text-gray-400 block uppercase tracking-wider font-semibold font-sans mb-1">Portfolio ID</span>
+                  <span className="text-xs text-gray-600 dark:text-gray-400 block uppercase tracking-wider font-semibold font-sans mb-1">Portfolio ID</span>
                   <span className="font-bold text-gray-700 dark:text-gray-300">{createdId}</span>
                 </div>
               )}
 
               {shareHash && (
                 <div className="max-w-md mx-auto space-y-3 pt-4 border-t border-gray-100 dark:border-gray-800">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-gray-400">Share with others</p>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-gray-600 dark:text-gray-400">Share with others</p>
                   <div className="flex gap-2">
                     <input
                       type="text"
                       readOnly
+                      aria-label="Public share link"
                       value={`${window.location.origin}/public/${shareHash}`}
                       className="flex-1 bg-gray-50 dark:bg-gray-900/40 border border-gray-200 dark:border-gray-700 rounded-lg px-3 py-2 text-sm font-semibold select-all"
                     />
@@ -928,9 +936,11 @@ const PortfolioWizard: React.FC<PortfolioWizardProps> = ({ onNavigate, publicKey
                       href={`/public/${shareHash}`}
                       target="_blank"
                       rel="noopener noreferrer"
+                      aria-label="Open public share page in a new tab"
+                      title="Open public share page in a new tab"
                       className="inline-flex items-center justify-center p-2.5 border border-gray-200 dark:border-gray-700 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg transition-colors text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
                     >
-                      <ExternalLink className="w-4 h-4" />
+                      <ExternalLink className="w-4 h-4" aria-hidden="true" />
                     </a>
                   </div>
                 </div>
