@@ -4151,6 +4151,73 @@ fn test_get_portfolio_value_usd_not_found() {
     assert_eq!(result, Err(Ok(Error::PortfolioNotFound)));
 }
 
+#[test]
+fn test_get_portfolio_value_usd_missing_price_for_held_asset() {
+    let env = Env::default();
+    env.mock_all_auths();
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id =
+        env.register_contract(None, reflector_with_missing_price::ReflectorWithMissingPrice);
+    let reflector =
+        reflector_with_missing_price::ReflectorWithMissingPriceClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let mut allocations = Map::new(&env);
+    let asset1 = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    let asset2 = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    allocations.set(asset1.clone(), 5000);
+    allocations.set(asset2.clone(), 5000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset1, &100_0000000, &String::from_str(&env, ""));
+    reflector.set_missing_asset(&asset2);
+
+    // asset2 has no price but is not held yet, so the total is still exact.
+    let valuation = client.get_portfolio_value_usd(&pid);
+    assert_eq!(valuation.total_usd_value, 10_000_0000000);
+
+    client.deposit(&pid, &asset2, &100_0000000, &String::from_str(&env, ""));
+    let result = client.try_get_portfolio_value_usd(&pid);
+    assert_eq!(result, Err(Ok(Error::MissingPrice)));
+}
+
+#[test]
+fn test_execute_rebalance_without_any_price_preserves_state() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10000;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id =
+        env.register_contract(None, reflector_without_prices::ReflectorWithoutPrices);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let mut allocations = Map::new(&env);
+    let asset = create_token_and_mint(&env, &admin, &user, 100_0000000);
+    allocations.set(asset.clone(), 10000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(&pid, &asset, &100_0000000, &String::from_str(&env, ""));
+    let before = client.get_portfolio(&pid);
+
+    env.ledger().with_mut(|li| {
+        li.timestamp = 10000 + REBALANCE_COOLDOWN_SECONDS;
+    });
+
+    let result = client.try_execute_rebalance(&pid, &Map::new(&env));
+    assert_eq!(result, Err(Ok(Error::MissingPrice)));
+    assert_eq!(client.get_portfolio(&pid), before);
+    assert_eq!(client.get_rebalance_history(&pid).len(), 0);
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 0);
+}
+
 // ── Issue #859: fractional allocation (basis points) ────────────────────
 
 #[test]

@@ -104,6 +104,9 @@ pub fn calculate_portfolio_value(
             total_value = total_value
                 .checked_add(value)
                 .ok_or(Error::ArithmeticOverflow)?;
+        } else if balance != 0 {
+            // Skipping a held asset would understate the total, down to 0.
+            return Err(Error::MissingPrice);
         }
     }
 
