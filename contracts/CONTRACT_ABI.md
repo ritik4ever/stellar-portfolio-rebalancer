@@ -263,7 +263,7 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
   - `actual_balances`: Actual balances used for slippage checks.
 - **Preconditions / failure behavior:**
   - Portfolio must exist and steward/owner must authorize call.
-  - A held asset without a Reflector price reverts with `Error::MissingPrice`, also when no asset has a price. `get_portfolio_value_usd` and `snapshot_nav` return the same error, and `preview_rebalance` returns an empty preview.
+  - A held asset without a Reflector price reverts with `Error::MissingPrice`, also when no asset has a price. `get_portfolio_value_usd` and `snapshot_nav` return the same error, and `preview_rebalance` returns an empty preview. `execute_dca` fails with `Error::StaleData`, as it does for any valuation failure.
 - **Contract-level slippage enforcement (independent of the backend):**
   - Before any balance mutation, every leg is checked against the contract-level per-asset-class limit (`set_asset_slippage`, default 100 bps / 1%, max 500 bps / 5%).
   - Fail-closed on malformed input: a zero/negative oracle price or a negative reported balance reverts with `Error::InvalidPrice`; a non-zero reported balance for an asset with no expected leg reverts with `Error::SlippageExceeded`.
