@@ -403,6 +403,32 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 - **Purpose:** Returns the current contract-level pause reason.
 - **Returns:** `PauseReason` (defaults to `PauseReason::None` if active).
 
+### `snapshot_nav(env: Env, portfolio_id: u64) -> Result<NavSnapshot, Error>`
+
+- **Purpose:** Computes the on-chain NAV for a portfolio and appends a snapshot to its history.
+- **Parameters:**
+  - `portfolio_id`: Portfolio to snapshot.
+- **Returns:** `Ok(NavSnapshot { usd_nav, sequence, timestamp })` where `usd_nav` is an integer value in 7-decimal USD units (`USD_AMOUNT_DECIMALS`), and `sequence`/`timestamp` come from the current ledger. Stores the snapshot in `DataKey::NavHistory(portfolio_id)` (capped at `MAX_NAV_SNAPSHOTS` = 100) and emits `("portfolio", "nav_snapshot")` with payload `(portfolio_id, usd_nav, sequence, timestamp)`.
+- **Precision boundaries (SPR-2026-411):**
+  - Non-zero balance: `balance * price / 10^(7 + asset_decimals)` with checked `i128` arithmetic and truncation toward zero per asset. Asset decimals default to `DEFAULT_ASSET_DECIMALS` (7) and are limited to `MAX_ASSET_DECIMALS` (18).
+  - Zero balance: contributes 0 and does not require an oracle price.
+  - A non-zero balance with no validated oracle price: returns `Error::MissingPrice` before storage or event emission. This includes a missing Reflector quote and a quote rejected by the deviation policy (`OracleConfig.fallback_behavior` other than 0 or 1).
+- **Errors:**
+  - `PortfolioNotFound` — the portfolio does not exist.
+  - `StaleData` — no Reflector oracle address is configured.
+  - `MissingPrice` — a non-zero balance has no validated oracle price, because the quote is missing or the deviation policy rejected it.
+  - `InvalidPrice` — the oracle returned a non-positive price.
+  - `InvalidAssetDecimals` — stored asset decimals exceed `MAX_ASSET_DECIMALS`.
+  - `ArithmeticOverflow` — conversion or summation overflowed `i128`.
+
+### `get_nav_history(env: Env, portfolio_id: u64, limit: u32) -> Result<Vec<NavSnapshot>, Error>`
+
+- **Purpose:** Returns up to the latest `limit` stored NAV snapshots for a portfolio in chronological order.
+- **Parameters:**
+  - `portfolio_id`: Portfolio whose history is requested.
+  - `limit`: Maximum number of most-recent snapshots to return.
+- **Returns:** `Ok(Vec<NavSnapshot>)`, or `Err(Error::PortfolioNotFound)` when no V2 or legacy portfolio exists.
+
 ## Error Codes (`contracts/src/types.rs`)
 
 `Error` is declared with `#[repr(u32)]`, so values are stable numeric codes:
@@ -428,7 +454,7 @@ For main domain terms used in this contract, see [docs/GLOSSARY.md](../docs/GLOS
 | `17` | `InvalidWithdrawAmount` | The withdrawal or deposit amount is zero, negative, or invalid. | Provide a positive amount. |
 | `18` | `PortfolioPaused` | The portfolio is in a paused state (user-paused, admin emergency, or circuit breaker). | Check the portfolio's `pause_reason` field to determine the cause. Admin can toggle emergency stop; user may need to unpause. |
 | `19` | `InsufficientBalance` | The portfolio's current balance is insufficient for the requested operation. | Deposit additional funds into the portfolio before retrying the operation. Verify `current_balances` via `get_portfolio`. |
-| `20` | `MissingPrice` | A required asset price could not be retrieved from the Reflector oracle. | Ensure the Reflector oracle contract is deployed and reachable. Verify the asset key matches the reflector's supported asset list. |
+| `20` | `MissingPrice` | A non-zero balance has no validated asset price. The quote is missing from the Reflector oracle, or the deviation policy rejected the quote (`OracleConfig.fallback_behavior` other than 0 or 1). | Ensure the Reflector oracle contract is deployed and reachable. Verify the asset key matches the reflector's supported asset list. For a rejected quote, review `OracleConfig.deviation_threshold_bps` and `OracleConfig.fallback_behavior`, or set a fallback behavior of 0 or 1. |
 | `21` | `PortfolioNotFound` | The requested portfolio ID does not exist in persistent contract storage. | Verify the portfolio ID is correct. |
 | `22` | `PortfolioStorageFootprintTooLarge` | The serialized portfolio struct exceeds `MAX_PORTFOLIO_STORAGE_BYTES` (3072 bytes). | Reduce the number of assets in the portfolio. Each asset adds to the storage footprint of the `target_allocations`, `current_balances`, and `asset_decimals` maps. |
 | `23` | `PreviewUnavailable` | The simulation path cannot generate a rebalance preview due to missing data. | Ensure the Reflector oracle is returning price data for all portfolio assets. Retry the simulation when oracle data is available. |

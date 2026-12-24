@@ -4467,6 +4467,214 @@ fn test_auto_nav_snapshot_on_rebalance() {
     assert_eq!(snapshot.usd_nav, 100_000000000);
 }
 
+// ── On-chain NAV precision boundaries (SPR-2026-411) ────────────────────────
+
+#[test]
+fn test_nav_snapshot_zero_balance_asset_and_seven_decimal_units() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 321;
+        li.timestamp = 654;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_missing_price::ReflectorWithMissingPrice,
+    );
+    let reflector_client =
+        reflector_with_missing_price::ReflectorWithMissingPriceClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let held_asset = create_token_and_mint(&env, &admin, &user, 12_345_678);
+    let zero_asset = Address::generate(&env);
+    let mut allocations = Map::new(&env);
+    allocations.set(held_asset.clone(), 5000);
+    allocations.set(zero_asset.clone(), 5000);
+    let asset_decimals = allocation_decimals(&env, &allocations, DEFAULT_ASSET_DECIMALS);
+    let pid = client.create_portfolio(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+    );
+    client.deposit(
+        &pid,
+        &held_asset,
+        &12_345_678,
+        &String::from_str(&env, "seven decimals"),
+    );
+
+    // Keep an explicit zero-balance entry and make its price unavailable. A
+    // zero-balance asset contributes zero and must not require an oracle quote.
+    env.as_contract(&contract_id, || {
+        let key = DataKey::PortfolioV2(pid);
+        let mut portfolio: Portfolio = env.storage().persistent().get(&key).unwrap();
+        portfolio.current_balances.set(zero_asset.clone(), 0);
+        env.storage().persistent().set(&key, &portfolio);
+    });
+    reflector_client.set_missing_asset(&zero_asset);
+
+    // Price is 100 USD (14 decimals), asset has 7 decimals, and the held balance
+    // is integer token base units. USD NAV is integer 7-decimal USD units.
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 12_345_678 * 100);
+    assert_eq!(snapshot.sequence, 321);
+    assert_eq!(snapshot.timestamp, 654);
+
+    let history = client.get_nav_history(&pid, &10);
+    assert_eq!(history.len(), 1);
+    assert_eq!(history.get(0).unwrap().usd_nav, 12_345_678 * 100);
+}
+
+#[test]
+fn test_nav_snapshot_seven_decimal_truncation_preserves_integer_units() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 77;
+        li.timestamp = 888;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        stale_after_fresh_reflector::StaleAfterFreshReflector,
+    );
+    let reflector_client =
+        stale_after_fresh_reflector::StaleAfterFreshReflectorClient::new(&env, &reflector_id);
+    // 1.5 USD with 14 decimals. Three base units at 7 decimals value to 4.5
+    // USD units; integer division must truncate toward zero to 4.
+    reflector_client.configure(&150_000_000_000_000i128, &u32::MAX);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 3);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let asset_decimals = allocation_decimals(&env, &allocations, DEFAULT_ASSET_DECIMALS);
+    let pid = client.create_portfolio(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+    );
+    client.deposit(&pid, &asset, &3, &String::from_str(&env, "integer units"));
+
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 4);
+    assert_eq!(snapshot.sequence, 77);
+    assert_eq!(snapshot.timestamp, 888);
+}
+
+mod coingecko_extreme_deviating {
+    use soroban_sdk::{contract, contractimpl, Address, Env};
+
+    #[contract]
+    pub struct MockCoinGeckoExtreme;
+
+    #[contractimpl]
+    impl MockCoinGeckoExtreme {
+        pub fn price(_env: Env, _asset: Address) -> Option<i128> {
+            // Far enough from the Reflector quote that scaling the difference
+            // by 10_000 would exceed i128::MAX.
+            Some(i128::MAX)
+        }
+    }
+}
+
+#[test]
+fn test_nav_snapshot_extreme_deviation_does_not_trap() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 9;
+        li.timestamp = 99;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let coingecko_id =
+        env.register_contract(None, coingecko_extreme_deviating::MockCoinGeckoExtreme);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+    client.set_coingecko_address(&coingecko_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 12_345_678);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let asset_decimals = allocation_decimals(&env, &allocations, DEFAULT_ASSET_DECIMALS);
+    let pid = client.create_portfolio(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+    );
+    client.deposit(
+        &pid,
+        &asset,
+        &12_345_678,
+        &String::from_str(&env, "extreme deviation"),
+    );
+
+    // The default fallback_behavior (0) keeps the conservative Reflector
+    // quote. The extreme deviation must not trap the deviation math.
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 12_345_678 * 100);
+}
+
+#[test]
+fn test_nav_snapshot_missing_price_for_held_asset_is_explicit() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 42;
+        li.timestamp = 1000;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(
+        None,
+        reflector_with_missing_price::ReflectorWithMissingPrice,
+    );
+    let reflector_client =
+        reflector_with_missing_price::ReflectorWithMissingPriceClient::new(&env, &reflector_id);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 10_0000000);
+    reflector_client.set_missing_asset(&asset);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let pid = create_portfolio_with_defaults(&env, &client, &user, &allocations, 5, 50);
+    client.deposit(
+        &pid,
+        &asset,
+        &10_0000000,
+        &String::from_str(&env, "held asset missing price"),
+    );
+
+    let result = client.try_snapshot_nav(&pid);
+    assert_eq!(result, Err(Ok(Error::MissingPrice)));
+    assert_eq!(client.get_nav_history(&pid, &10).len(), 0);
+}
+
 #[test]
 fn test_fee_transfer_to_recipient() {
     let env = Env::default();
