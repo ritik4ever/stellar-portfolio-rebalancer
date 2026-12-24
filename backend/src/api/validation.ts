@@ -315,6 +315,12 @@ export const adminPatchAssetSchema = z.object({
     { message: 'At least one of enabled or quarantined must be provided' }
 );
 
+// Query params for GET /assets/reconciliation — canonical code and optional issuer identity.
+export const assetReconciliationQuerySchema = z.object({
+    code: z.string().trim().min(1, 'code query parameter is required'),
+    issuer: z.string().trim().optional()
+}).strict();
+
 // Query params for GET /assets — pagination, sorting, and issuer/symbol filters.
 export const assetsListQuerySchema = z.object({
     enabledOnly: strictBoolean.optional(),

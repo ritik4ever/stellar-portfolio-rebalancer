@@ -11,6 +11,7 @@ import { idempotencyMiddleware } from '../middleware/idempotency.js'
 import { validateRequest } from '../middleware/validate.js'
 import {
     adminAddAssetSchema,
+    assetReconciliationQuerySchema,
     adminPatchAssetSchema,
     assetsListQuerySchema,
     assetVerificationDecisionSchema,
@@ -55,6 +56,28 @@ assetsRouter.get('/assets', (req: Request, res: Response) => {
         return ok(res, result)
     } catch (error) {
         logger.error('[ERROR] List assets failed', { error: getErrorObject(error) })
+        return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
+    }
+})
+
+/** Public: resolve an asset code shared by multiple issuers at the registry boundary */
+assetsRouter.get('/assets/reconciliation', (req: Request, res: Response) => {
+    try {
+        const parsed = assetReconciliationQuerySchema.safeParse(req.query)
+        if (!parsed.success) {
+            const message = parsed.error.issues
+                .map(issue => `${issue.path.join('.') || 'query'}: ${issue.message}`)
+                .join('; ')
+            return fail(res, 400, 'VALIDATION_ERROR', message)
+        }
+
+        const result = assetRegistryService.reconcileAssetCode(parsed.data.code, parsed.data.issuer)
+        return ok(res, result)
+    } catch (error) {
+        if (error instanceof AssetRegistryValidationError) {
+            return fail(res, 400, 'VALIDATION_ERROR', getErrorMessage(error))
+        }
+        logger.error('[ERROR] Asset reconciliation failed', { error: getErrorObject(error) })
         return fail(res, 500, 'INTERNAL_ERROR', getErrorMessage(error))
     }
 })

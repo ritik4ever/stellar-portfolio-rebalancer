@@ -35,6 +35,17 @@ Verified assets show no badge by default (verified is the norm); `pending` rende
 amber "Unverified issuer" badge and `rejected` a red one, each with an explanatory
 tooltip.
 
+## Code reconciliation boundary
+
+Stellar asset codes are not globally unique: the same code can be issued by
+multiple issuers. `GET /api/v1/assets/reconciliation?code=USDC&issuer=G...`
+validates the code and optional issuer at the registry boundary. The response
+preserves the canonical uppercase code, each issuer identity, and a stable
+issuer-sorted match list. When a code is shared by multiple issuers without an
+issuer filter, `ambiguous` is `true` and `asset` is `null`; pass `issuer` to
+select one identity. Adding or submitting a code that already belongs to a
+different issuer returns `409` with both canonical identities in the message.
+
 ## Storage
 
 The `assets` table gains `verification_status`, `verification_notes`, `submitted_by`,

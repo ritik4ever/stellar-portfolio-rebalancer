@@ -85,6 +85,101 @@ describe('assetRegistryService Unit Tests', () => {
         })
     })
 
+    describe('reconcileAssetCode and shared-code validation', () => {
+        it('validates a code shared by multiple issuers and returns a stable identity-sorted response', () => {
+            const issuedAt = new Date().toISOString()
+            const listSpy = vi.spyOn(databaseService, 'listAssets').mockReturnValue([
+                {
+                    symbol: 'USDC',
+                    name: 'USD Coin',
+                    issuerAccount: 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5',
+                    enabled: true,
+                    lastRefreshedAt: issuedAt,
+                    isQuarantined: false,
+                    verificationStatus: 'verified'
+                },
+                {
+                    symbol: 'USDC',
+                    name: 'USD Coin',
+                    issuerAccount: 'GAUTUYY2THLF7SGITDFMXJVYH3LHDSMGEAKSBU267M2K7A3W543CKUEF',
+                    enabled: true,
+                    lastRefreshedAt: issuedAt,
+                    isQuarantined: false,
+                    verificationStatus: 'verified'
+                }
+            ])
+
+            try {
+                const result = assetRegistryService.reconcileAssetCode(' usdc ')
+                expect(result.code).toBe('USDC')
+                expect(result.issuer).toBeNull()
+                expect(result.ambiguous).toBe(true)
+                expect(result.asset).toBeNull()
+                expect(result.matches.map((m: any) => m.issuer)).toEqual([
+                    'GAUTUYY2THLF7SGITDFMXJVYH3LHDSMGEAKSBU267M2K7A3W543CKUEF',
+                    'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+                ])
+                expect(result.matches.every((m: any) => m.code === 'USDC')).toBe(true)
+
+                const selected = assetRegistryService.reconcileAssetCode(
+                    'USDC',
+                    'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+                )
+                expect(selected.ambiguous).toBe(true)
+                expect(selected.matches).toHaveLength(1)
+                expect(selected.asset?.symbol).toBe('USDC')
+                expect(selected.issuer).toBe('GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5')
+            } finally {
+                listSpy.mockRestore()
+            }
+        })
+
+        it('rejects a conflicting issuer for an already registered code', async () => {
+            const issuerA = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+            const issuerB = 'GAUTUYY2THLF7SGITDFMXJVYH3LHDSMGEAKSBU267M2K7A3W543CKUEF'
+            await assetRegistryService.add('DUPE', 'Dupe Asset', { issuerAccount: issuerA })
+            await expect(
+                assetRegistryService.add('DUPE', 'Dupe Asset', { issuerAccount: issuerB })
+            ).rejects.toThrow(/already registered to issuer/)
+        })
+
+        it('maps a concurrent unique-symbol insert conflict to the conflicting issuer identities', async () => {
+            const issuerA = 'GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5'
+            const issuerB = 'GAUTUYY2THLF7SGITDFMXJVYH3LHDSMGEAKSBU267M2K7A3W543CKUEF'
+            const { AssetRegistryConflictError } = await import('../services/assetRegistryValidation.js')
+            const { issuerMetadataService } = await import('../services/issuerMetadataService.js')
+            const metadata = vi.spyOn(issuerMetadataService, 'getMetadata').mockResolvedValue(undefined)
+            const existing = {
+                symbol: 'RACE',
+                name: 'Race Asset',
+                issuerAccount: issuerA,
+                enabled: true,
+                lastRefreshedAt: new Date().toISOString(),
+                isQuarantined: false,
+                verificationStatus: 'verified'
+            }
+            const lookup = vi.spyOn(databaseService, 'getAssetBySymbol')
+                .mockReturnValueOnce(undefined)
+                .mockReturnValue(existing)
+            const insert = vi.spyOn(databaseService, 'addAsset').mockImplementation(() => {
+                throw new AssetRegistryConflictError("Asset with symbol 'RACE' already exists")
+            })
+
+            try {
+                await expect(
+                    assetRegistryService.add('RACE', 'Race Asset', { issuerAccount: issuerB })
+                ).rejects.toThrow(
+                    `Asset code RACE is already registered to issuer ${issuerA}; cannot register it to issuer ${issuerB}`
+                )
+                expect(lookup).toHaveBeenCalledTimes(2)
+            } finally {
+                metadata.mockRestore()
+                lookup.mockRestore()
+                insert.mockRestore()
+            }
+        })
+    })
+
     describe('refreshAssetSource', () => {
         it('refreshes successfully and resets quarantine flag', async () => {
             // XLM is already seeded by default!
