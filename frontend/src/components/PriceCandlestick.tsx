@@ -26,7 +26,11 @@ import {
 } from 'recharts'
 import { BarChart3, AlertCircle, RefreshCw } from 'lucide-react'
 import { useTheme } from '../context/ThemeContext'
-import { usePriceCandlestick } from '../hooks/queries/usePriceCandlestickQuery'
+import {
+    usePriceCandlestick,
+    countIntervalGaps,
+    redactPriceBatchRef,
+} from '../hooks/queries/usePriceCandlestickQuery'
 import { useRebalanceHistory } from '../hooks/queries/useHistoryQuery'
 import type { OHLCVCandle, CandlestickInterval } from '../hooks/queries/usePriceCandlestickQuery'
 import { describeCandleFreshness, findCandleGaps } from '../utils/candleGaps'
@@ -260,6 +264,29 @@ const PriceCandlestick: React.FC<PriceCandlestickProps> = ({
     const isLoading = queryLoading || (!chartData && !isError && !!isFetching)
     const batchMismatch = !chartData && !isLoading && !isError && queryData !== undefined
     const { data: historyResult } = useRebalanceHistory(portfolioId, 1, 100)
+
+    const batchInterval: CandlestickInterval = chartData?.interval ?? interval
+    const isOlderBatch = Boolean(
+        isPlaceholderData || (chartData?.interval && chartData.interval !== interval)
+    )
+    const batchOutcome: 'pending' | 'committed' =
+        isOlderBatch || isFetching ? 'pending' : 'committed'
+
+    const intervalGapCount = useMemo(
+        () => countIntervalGaps(chartData?.candles ?? [], batchInterval),
+        [chartData, batchInterval]
+    )
+
+    const redactedBatchRef = useMemo(() => {
+        if (chartData?.requestRef) return chartData.requestRef
+        const candles = chartData?.candles ?? []
+        return redactPriceBatchRef(chartData?.requestId ?? chartData?.eventId, {
+            asset,
+            interval: batchInterval,
+            candleCount: candles.length,
+            lastCandleTime: candles[candles.length - 1]?.time,
+        })
+    }, [chartData, asset, batchInterval])
 
     const rebalanceEvents: RebalanceEvent[] = useMemo(
         () => historyResult?.history ?? [],

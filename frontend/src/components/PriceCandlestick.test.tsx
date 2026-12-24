@@ -9,9 +9,13 @@ const mocks = vi.hoisted(() => ({
   useTheme: vi.fn(),
 }))
 
-vi.mock('../hooks/queries/usePriceCandlestickQuery', () => ({
-  usePriceCandlestick: mocks.usePriceCandlestick,
-}))
+vi.mock('../hooks/queries/usePriceCandlestickQuery', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../hooks/queries/usePriceCandlestickQuery')>()
+  return {
+    ...actual,
+    usePriceCandlestick: mocks.usePriceCandlestick,
+  }
+})
 
 vi.mock('../hooks/queries/useHistoryQuery', () => ({
   useRebalanceHistory: mocks.useRebalanceHistory,
