@@ -38,6 +38,25 @@ pub fn emit_oracle_deviation_warning(
     );
 }
 
+/// Returns `diff * 10_000 / max_price` in basis points, saturating at
+/// `u32::MAX`.
+///
+/// `diff * 10_000` exceeds `i128::MAX` when the two quotes differ by about
+/// `1.7e34` or more. In that case, divide first so the deviation check cannot
+/// trap instead of applying the configured fallback behavior.
+fn compute_deviation_bps(diff: i128, max_price: i128) -> u32 {
+    if max_price <= 0 {
+        return 0;
+    }
+
+    let bps = match diff.checked_mul(10_000) {
+        Some(scaled) => scaled / max_price,
+        None => diff / (max_price / 10_000).max(1),
+    };
+
+    bps.clamp(0, u32::MAX as i128) as u32
+}
+
 pub fn get_validated_price(
     env: &Env,
     asset: &Address,
@@ -78,8 +97,10 @@ pub fn get_validated_price(
         return Some(price_data);
     }
 
-    let diff = max_price - min_price;
-    let deviation_bps = ((diff * 10000) / max_price) as u32;
+    let deviation_bps = match max_price.checked_sub(min_price) {
+        Some(diff) => compute_deviation_bps(diff, max_price),
+        None => u32::MAX,
+    };
 
     if deviation_bps <= oracle_config.deviation_threshold_bps {
         return Some(price_data);

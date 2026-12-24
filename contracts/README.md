@@ -40,8 +40,9 @@ base-unit amount:
 - Non-zero balance: `balance * price / 10^(7 + asset_decimals)`, with the
   asset's configured decimals (default 7, max 18) and a 14-decimal price.
 - Zero balance: contributes 0 and does not require an oracle price.
-- Missing oracle price for a non-zero balance: returns
-  `Error::MissingPrice`; no snapshot is stored and no
+- A non-zero balance with no validated oracle price: the quote is missing or
+  the deviation policy rejected it (`OracleConfig.fallback_behavior` other
+  than 0 or 1). Returns `Error::MissingPrice`; no snapshot is stored and no
   `("portfolio", "nav_snapshot")` event is emitted.
 
 All arithmetic is checked `i128`; truncation is toward zero per asset, a

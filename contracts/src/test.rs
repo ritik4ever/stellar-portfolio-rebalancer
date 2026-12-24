@@ -4577,6 +4577,66 @@ fn test_nav_snapshot_seven_decimal_truncation_preserves_integer_units() {
     assert_eq!(snapshot.timestamp, 888);
 }
 
+mod coingecko_extreme_deviating {
+    use soroban_sdk::{contract, contractimpl, Address, Env};
+
+    #[contract]
+    pub struct MockCoinGeckoExtreme;
+
+    #[contractimpl]
+    impl MockCoinGeckoExtreme {
+        pub fn price(_env: Env, _asset: Address) -> Option<i128> {
+            // Far enough from the Reflector quote that scaling the difference
+            // by 10_000 would exceed i128::MAX.
+            Some(i128::MAX)
+        }
+    }
+}
+
+#[test]
+fn test_nav_snapshot_extreme_deviation_does_not_trap() {
+    let env = Env::default();
+    env.mock_all_auths();
+    env.ledger().with_mut(|li| {
+        li.sequence_number = 9;
+        li.timestamp = 99;
+    });
+
+    let contract_id = env.register_contract(None, PortfolioRebalancer);
+    let client = PortfolioRebalancerClient::new(&env, &contract_id);
+    let reflector_id = env.register_contract(None, reflector_contract::MockReflector);
+    let coingecko_id =
+        env.register_contract(None, coingecko_extreme_deviating::MockCoinGeckoExtreme);
+    let admin = Address::generate(&env);
+    let user = Address::generate(&env);
+    client.initialize(&admin, &reflector_id);
+    client.set_coingecko_address(&coingecko_id);
+
+    let asset = create_token_and_mint(&env, &admin, &user, 12_345_678);
+    let mut allocations = Map::new(&env);
+    allocations.set(asset.clone(), 10_000);
+    let asset_decimals = allocation_decimals(&env, &allocations, DEFAULT_ASSET_DECIMALS);
+    let pid = client.create_portfolio(
+        &user,
+        &allocations,
+        &asset_decimals,
+        &5,
+        &50,
+        &CURRENT_SLIPPAGE_POLICY_VERSION,
+    );
+    client.deposit(
+        &pid,
+        &asset,
+        &12_345_678,
+        &String::from_str(&env, "extreme deviation"),
+    );
+
+    // The default fallback_behavior (0) keeps the conservative Reflector
+    // quote. The extreme deviation must not trap the deviation math.
+    let snapshot = client.snapshot_nav(&pid);
+    assert_eq!(snapshot.usd_nav, 12_345_678 * 100);
+}
+
 #[test]
 fn test_nav_snapshot_missing_price_for_held_asset_is_explicit() {
     let env = Env::default();
