@@ -11,7 +11,7 @@ One path to a fully running local stack. Follow each section in order; services 
 | Node.js      | 22.22.2 | Use [nvm](https://github.com/nvm-sh/nvm) and `.nvmrc`       |
 | npm          | 10+     | Comes with Node 22                                          |
 | PostgreSQL   | 14+     | Optional — SQLite fallback works for most dev work          |
-| Redis        | 6+      | Optional — queue workers are skipped when unavailable       |
+| Redis        | 6.2+    | Optional — queue workers are skipped when unavailable       |
 | Rust + Cargo | stable  | Only needed for contract development                        |
 | Soroban CLI  | latest  | Only needed for contract deployment                         |
 
@@ -152,7 +152,7 @@ Start Redis locally:
 # macOS
 brew install redis && brew services start redis
 
-# Linux
+# Linux (Ubuntu 24.04, Debian 12 or later; older releases install a Redis below 6.2, so use Docker there)
 sudo apt install redis-server && sudo systemctl start redis
 
 # Docker

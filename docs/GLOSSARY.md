@@ -114,6 +114,16 @@ The frontend integrates with Stellar wallets such as Freighter and Rabet.
 - Wallets are used to authorize portfolio actions and sign transactions.
 - The UI uses the wallet session to call backend endpoints and contract interactions.
 
+### Revocation mark
+A record that a refresh token, or all of a user's sessions, must no longer be trusted.
+- A mark expires on its own once the tokens it covers would have expired anyway.
+- It is unrelated to withdrawing consent or to revoking a [stewardship delegation](#stewardship-delegation).
+
+### Revocation state
+What the system can currently say about a revocation mark: **revoked**, **not revoked**, or **unknown**.
+- **Unknown** means the shared record could not be read, so neither answer can be confirmed.
+- Unknown is never treated as proof of revocation.
+
 ### Threshold strategy (default)
 The default rebalancing strategy. Triggers a rebalance **only when any asset's allocation drift exceeds the portfolio's `rebalance_threshold` percent**. It has no time-based or volatility-based conditions. Used when `strategy: threshold` (or no strategy is specified — it is the default).
 

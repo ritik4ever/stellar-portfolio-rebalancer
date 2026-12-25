@@ -307,6 +307,20 @@ export async function findRotatedRefreshToken(token: string): Promise<RotatedTok
 }
 
 /**
+ * True when an unexpired token with this hash has been rotated out. Postgres only.
+ * On a timeout the pool closes the connection, so a stuck query does not keep it.
+ */
+export async function isRefreshTokenHashRotated(hash: string, timeoutMs: number): Promise<boolean> {
+    const query = {
+        text: `SELECT 1 FROM refresh_token_rotations WHERE token_hash = $1 AND expires_at > NOW()`,
+        values: [hash],
+        query_timeout: timeoutMs,
+    }
+    const result = await getPool().query(query)
+    return result.rows.length > 0
+}
+
+/**
  * Revoke an entire family: mark it revoked and delete every live token in it.
  * Returns the number of live tokens that were destroyed.
  */

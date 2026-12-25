@@ -326,6 +326,11 @@ Sentry DSNs are project-scoped and do not grant account access, but they can be 
 | `JWT_PREVIOUS_SECRET_GRACE_UNTIL` | No | _(empty)_ | ISO 8601 timestamp until which `JWT_PREVIOUS_SECRET` remains valid. | `2026-07-01T12:00:00Z` | |
 | `JWT_ACCESS_EXPIRY_SEC` | No | `900` | Access token TTL (seconds). | `900` | |
 | `JWT_REFRESH_EXPIRY_SEC` | No | `604800` | Refresh token TTL (seconds). | `604800` | |
+| `TOKEN_REVOCATION_MAX_ATTEMPTS` | No | `3` | Tries per write or read of a revocation mark, including the first (1–5). `1` disables retries. Always once in background passes, and for a Redis read that Postgres can answer instead. See [refresh token rotation](../backend/docs/refresh-token-rotation.md#revocation-marks). | `3` | |
+| `TOKEN_REVOCATION_RETRY_BASE_DELAY_MS` | No | `100` | Wait before the first retry (ms, 0–500). Doubles on each further retry. | `100` | |
+| `TOKEN_REVOCATION_ATTEMPT_TIMEOUT_MS` | No | `500` | How long one Redis command or Postgres query may take before it counts as failed (ms, 10–2000). Waiting for a free Postgres connection is not included and can add up to 5 seconds. | `500` | |
+| `TOKEN_REVOCATION_REDIS_RECHECK_MS` | No | `30000` | Minimum time between background attempts to reach Redis again or resend held marks (ms, 10–3600000). Resending does not wait when Redis reconnects, or while more than `TOKEN_REVOCATION_MAX_HELD` are held. | `30000` | |
+| `TOKEN_REVOCATION_MAX_HELD` | No | `10000` | Marks to hold in memory (1–1000000). Each is held until Redis and Postgres both have it, or until it expires. Over the limit, only marks Postgres has are dropped, so without Postgres there is no limit. | `10000` | |
 | `WEBHOOK_SIGNING_SECRET` | No | _(empty)_ | Secret used to sign outbound webhook payloads and verify inbound callbacks. | _(use secrets manager)_ | ⚠️ SECRET — notify webhook consumers before rotating. See [rotation guide](#webhook_signing_secret). |
 | `REQUEST_TIMEOUT` | No | `30000` | Timeout for outbound and internal requests (ms). | `30000` | |
 | `ENABLE_REQUEST_VALIDATION` | No | `true` | Enables request payload schema validation. | `true` | |
