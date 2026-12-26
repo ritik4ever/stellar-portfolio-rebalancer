@@ -162,6 +162,60 @@ describe('duplicate Idempotency-Key during Redis failover', () => {
         expect(db.dbGetIdempotencyResult('anonymous:k1')).toBeUndefined()
     })
 
+    it.each(['stale first', 'current first'])(
+        'records only the current holder after a lapsed lease is taken over (%s)',
+        async (order) => {
+            const { IDEMPOTENCY_CLAIM_LEASE_MS, dbGetIdempotencyResult } = await import('../db/idempotencyDb.js')
+            const pending: Array<{ amount: number; finish: () => void }> = []
+            const app = await makeApp(async (req, res) => {
+                await new Promise<void>((finish) => pending.push({ amount: req.body.amount, finish }))
+                res.json({ amount: req.body.amount })
+            })
+
+            const stale = send(app, { amount: 1 }).then((res) => res)
+            await vi.waitFor(() => expect(pending).toHaveLength(1))
+            const now = Date.now()
+            vi.spyOn(Date, 'now').mockImplementation(() => now + IDEMPOTENCY_CLAIM_LEASE_MS + 1000)
+            const current = send(app, { amount: 2 }).then((res) => res)
+            await vi.waitFor(() => expect(pending).toHaveLength(2))
+
+            const [staleRun, currentRun] = pending
+            if (order === 'stale first') {
+                staleRun.finish()
+                await stale
+                expect(dbGetIdempotencyResult('anonymous:k1')).toBeUndefined()
+                expect(redis.data.size).toBe(0)
+                currentRun.finish()
+                await current
+            } else {
+                currentRun.finish()
+                await current
+                staleRun.finish()
+                await stale
+            }
+
+            expect(JSON.parse(dbGetIdempotencyResult('anonymous:k1')!.responseBody)).toEqual({ amount: 2 })
+            await vi.waitFor(() => expect(redis.data.size).toBe(1))
+            const cached = JSON.parse(redis.data.get('idempotency:anonymous:k1')!)
+            expect(JSON.parse(cached.responseBody)).toEqual({ amount: 2 })
+            const replay = await send(app, { amount: 2 })
+            expect(replay.headers['idempotency-replayed']).toBe('true')
+            expect(replay.body).toEqual({ amount: 2 })
+        }
+    )
+
+    it('stores the new result when an expired row for the key still exists', async () => {
+        const { dbStoreIdempotencyResult } = await import('../db/idempotencyDb.js')
+        dbStoreIdempotencyResult('anonymous:k1', 'old', 'POST', '/rebalance', 200, { id: 'old' }, -2000)
+        redis.up = false
+        let executions = 0
+        const app = await makeApp((_req, res) => { res.json({ id: ++executions }) })
+        await send(app)
+        const replay = await send(app)
+        expect(replay.body).toEqual({ id: 1 })
+        expect(executions).toBe(1)
+    })
+
     it('reclaims a lapsed claim without letting the old holder release it', async () => {
         const db = await import('../db/idempotencyDb.js')
         const stale = db.dbClaimIdempotencyKey('k', 'h', -1)

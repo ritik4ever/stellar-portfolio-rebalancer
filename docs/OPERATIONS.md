@@ -64,8 +64,11 @@ Expected client behavior during failover:
     is still running.
   - These responses carry `Idempotency-Store-Status: primary` (Redis) or `failover` (database only). The
     response body does not depend on the store.
-  - If the process dies, or the result cannot be saved, the claim blocks duplicates for 15 minutes and the key can then
-    run again. Check the outcome of the original operation before retrying after that.
+  - A claim lasts 15 minutes **from when the request started**, not from when it failed. If the process dies or the result
+    cannot be saved, duplicates are blocked only for whatever remains of that time.
+  - The claim also lapses while a request is still running, so a request longer than 15 minutes can overlap with a retry.
+    After 15 minutes, always confirm the outcome of the original operation before retrying. If a retry does take over
+    the key, the original's late result is discarded and only the current holder's result is replayed.
   - Claims are shared only between processes using the same `DB_PATH` file. Instances with separate database files do
     not block each other's in-flight duplicates.
 - If Redis remains unavailable, queue-backed features degrade and idempotency keeps using the database-backed store.

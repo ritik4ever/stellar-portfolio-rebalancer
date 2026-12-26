@@ -2,9 +2,9 @@ import { createHash } from 'node:crypto'
 import type { RequestHandler, Response } from 'express'
 import {
     dbClaimIdempotencyKey,
+    dbCompleteIdempotencyClaim,
     dbGetIdempotencyResult,
-    dbReleaseIdempotencyClaim,
-    dbStoreIdempotencyResult
+    dbReleaseIdempotencyClaim
 } from '../db/idempotencyDb.js'
 import {
     getIdempotencyStoreStatus,
@@ -117,15 +117,18 @@ export const idempotencyMiddleware: RequestHandler = async (req, res, next) => {
     res.json = (body: unknown) => {
         jsonSent = true
         try {
-            dbStoreIdempotencyResult(
-                scopedKey, requestHash, req.method, req.path, res.statusCode, body
-            )
-            // Only after the result is durable: if storing throws, the claim
-            // stays and keeps blocking duplicates until its lease expires.
-            releaseClaim()
-            void redisStoreIdempotencyResult(
-                scopedKey, requestHash, req.method, req.path, res.statusCode, body
-            ).catch(() => undefined)
+            // If storing throws, the claim stays and keeps blocking duplicates
+            // until its lease expires. Redis is written only by the execution
+            // that won the database, so the two stores cannot disagree.
+            const token = claimToken
+            claimToken = undefined
+            if (token && dbCompleteIdempotencyClaim(
+                scopedKey, token, requestHash, req.method, req.path, res.statusCode, body
+            )) {
+                void redisStoreIdempotencyResult(
+                    scopedKey, requestHash, req.method, req.path, res.statusCode, body
+                ).catch(() => undefined)
+            }
         } catch {
             // Never fail the actual request due to idempotency storage errors
         }

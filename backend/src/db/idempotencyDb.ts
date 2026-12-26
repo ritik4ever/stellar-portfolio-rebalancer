@@ -138,11 +138,44 @@ export function dbClaimIdempotencyKey(
             }
         }
 
+        // Any row left here has expired. Remove it, or INSERT OR IGNORE would
+        // silently drop the new result.
+        db.prepare('DELETE FROM idempotency_keys WHERE key = ?').run(key)
+
         const token = randomUUID()
         db.prepare(
             'INSERT OR REPLACE INTO idempotency_claims (key, request_hash, token, lease_expires_at) VALUES (?, ?, ?, ?)'
         ).run(key, requestHash, token, now + leaseMs)
         return { status: 'claimed', token }
+    }).immediate()
+}
+
+/**
+ * Records the result of a claimed execution and releases its claim atomically.
+ * Returns false, storing nothing, if the lease lapsed and another request has
+ * since claimed or completed the key; the caller must then not publish the
+ * result anywhere else either.
+ */
+export function dbCompleteIdempotencyClaim(
+    key: string,
+    token: string,
+    requestHash: string,
+    method: string,
+    path: string,
+    statusCode: number,
+    responseBody: unknown
+): boolean {
+    ensureIdempotencyTable()
+    const db = getDb()
+    return db.transaction((): boolean => {
+        const holder = db.prepare<[string], { token: string }>(
+            'SELECT token FROM idempotency_claims WHERE key = ?'
+        ).get(key)
+        if ((holder && holder.token !== token) || dbGetIdempotencyResult(key)) return false
+
+        dbStoreIdempotencyResult(key, requestHash, method, path, statusCode, responseBody)
+        dbReleaseIdempotencyClaim(key, token)
+        return true
     }).immediate()
 }
 
