@@ -70,6 +70,11 @@ export async function getPublicShareView(hash: string): Promise<PublicShareLooku
     const portfolio = await portfolioStorage.getPortfolio(share.portfolioId)
     if (!portfolio) return { status: 'not_found' }
 
+    // The share may have been revoked while the asynchronous portfolio load was in flight.
+    const currentShare = databaseService.getPublicShareByHash(hash)
+    if (!currentShare) return { status: 'not_found' }
+    if (!currentShare.active) return { status: 'revoked' }
+
     return {
         status: 'ok',
         view: {
