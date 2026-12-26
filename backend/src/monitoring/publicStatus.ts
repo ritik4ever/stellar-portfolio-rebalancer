@@ -275,9 +275,11 @@ function withCacheInfo(
 let cachedReport: PublicStatusReport | undefined
 let cachedAtMs = 0
 let inFlight: Promise<PublicStatusReport> | undefined
+let cacheEpoch = 0
 
 /** Drop the cached report. Used by tests and when probe configuration changes. */
 export function resetPublicStatusCache(): void {
+    cacheEpoch += 1
     cachedReport = undefined
     cachedAtMs = 0
     inFlight = undefined
@@ -309,16 +311,23 @@ export async function getPublicStatus(deps: PublicStatusProbeDeps = {}): Promise
         }
     }
 
+    const probeEpoch = cacheEpoch
     const probeRun = buildPublicStatus(deps)
     if (bypassCache) return probeRun
 
     inFlight = probeRun
     try {
         const report = await probeRun
-        cachedReport = report
-        cachedAtMs = now()
+        // Guard against a delayed probe resolving after a cache reset/restart
+        // and overwriting newer recovered state.
+        if (cacheEpoch === probeEpoch) {
+            cachedReport = report
+            cachedAtMs = now()
+        }
         return report
     } finally {
-        inFlight = undefined
+        if (inFlight === probeRun) {
+            inFlight = undefined
+        }
     }
 }

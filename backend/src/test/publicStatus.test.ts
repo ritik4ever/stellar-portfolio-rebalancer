@@ -337,4 +337,52 @@ describe('getPublicStatus caching', () => {
         expect(getPublicStatusCacheTtlMs({ PUBLIC_STATUS_CACHE_TTL_MS: '0' })).toBe(0)
         expect(getPublicStatusCacheTtlMs({})).toBe(15_000)
     })
+
+    it('does not overwrite recovered cache state when a delayed pre-reset probe resolves late', async () => {
+        process.env.PUBLIC_STATUS_CACHE_TTL_MS = '60000'
+        vi.resetModules()
+
+        let resolveDelayedDex!: (value: unknown) => void
+        let dexCalls = 0
+        vi.doMock('../services/reflector.js', () => ({
+            ReflectorService: class {
+                async testOracleReachability(): Promise<unknown> {
+                    return ORACLE_OK
+                }
+            },
+        }))
+        vi.doMock('../services/dex.js', () => ({
+            StellarDEXService: class {
+                async probeDexConnectivity(): Promise<unknown> {
+                    dexCalls += 1
+                    if (dexCalls === 1) {
+                        return new Promise((resolve) => {
+                            resolveDelayedDex = resolve
+                        })
+                    }
+                    return DEX_OK
+                }
+            },
+        }))
+
+        const { getPublicStatus, resetPublicStatusCache } = await import('../monitoring/publicStatus.js')
+
+        // Start a slow failing probe.
+        const slowProbePromise = getPublicStatus()
+
+        // Reset cache (simulating restart/recovery) and run a fresh healthy probe.
+        resetPublicStatusCache()
+        const recovered = await getPublicStatus()
+        expect(recovered.status).toBe('healthy')
+
+        // Now the delayed pre-reset probe resolves with a failure.
+        resolveDelayedDex({ ...DEX_OK, reachable: false, reason: 'timeout', pathCount: 0, error: 'timed out' })
+        const slowReport = await slowProbePromise
+        expect(slowReport.status).toBe('unhealthy')
+
+        // The cached status must still reflect the recovered healthy state.
+        const afterLateResolution = await getPublicStatus()
+        expect(afterLateResolution.cache.cached).toBe(true)
+        expect(afterLateResolution.status).toBe('healthy')
+    })
 })
