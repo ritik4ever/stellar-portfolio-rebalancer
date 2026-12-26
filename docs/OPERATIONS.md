@@ -53,7 +53,24 @@ Expected client behavior during failover:
 - Queue workers reconnect using `getConnectionOptions()` instead of pinning a single cache node hostname.
 - Backend probes call `getRedisUrl(true)` on retry paths so rotated credentials and endpoint-derived URLs are refreshed.
 - The idempotency store falls back to the database while Redis is down and **automatically returns to Redis** once the
-  client emits `ready` after the failover.
+  client emits `ready` after the failover, or once a background probe (at most every 30 s, triggered by keyed requests)
+  finds Redis reachable.
+- **Duplicate keys during failover (SPR-2026-386):** before a request runs, its `Idempotency-Key` is claimed in the
+  database (`idempotency_claims`), independently of Redis, so losing Redis mid-request cannot start a second execution.
+  - Original finished: the stored status and body are replayed with `Idempotency-Replayed: true`.
+  - Original still running: `409 CONFLICT` with `details.reason: "Request in progress"` and `Retry-After: 5`. Retry with
+    the same key. This response is not stored.
+  - Same key, different payload: `409 CONFLICT` with `details.reason: "Payload hash mismatch"`, even while the original
+    is still running.
+  - These responses carry `Idempotency-Store-Status: primary` (Redis) or `failover` (database only). The
+    response body does not depend on the store.
+  - A claim lasts 15 minutes **from when the request started**, not from when it failed. If the process dies or the result
+    cannot be saved, duplicates are blocked only for whatever remains of that time.
+  - The claim also lapses while a request is still running, so a request longer than 15 minutes can overlap with a retry.
+    After 15 minutes, always confirm the outcome of the original operation before retrying. If a retry does take over
+    the key, the original's late result is discarded and only the current holder's result is replayed.
+  - Claims are shared only between processes using the same `DB_PATH` file. Instances with separate database files do
+    not block each other's in-flight duplicates.
 - If Redis remains unavailable, queue-backed features degrade and idempotency keeps using the database-backed store.
 
 See `deployment/terraform/modules/elasticache/README.md` for the full failover description, the Terraform variables, and a

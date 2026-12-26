@@ -50,20 +50,25 @@ export const redisProbe = {
    * Uses the standalone ioredis only for this probe (not passed into BullMQ).
    */
   async isAvailable(forceRefresh = false): Promise<boolean> {
+    let probe: { disconnect(): void } | undefined;
     try {
       // Dynamic import so the module loads even if ioredis isn't installed
       const ioredisMod = await import("ioredis");
       const IORedis = (ioredisMod as any).default || ioredisMod;
       const url = getRedisUrl(forceRefresh);
       // Reachability probes deliberately fail fast: no reconnect backoff.
-      const probe = new IORedis(url, getRedisProbeOptions());
-      probe.on("error", () => {});
-      await probe.connect();
-      await probe.ping();
-      await probe.quit();
+      const client = new IORedis(url, getRedisProbeOptions());
+      probe = client;
+      client.on("error", () => {});
+      await client.connect();
+      await client.ping();
+      await client.quit();
       return true;
     } catch {
       return false;
+    } finally {
+      // quit() is skipped when connect or PING fails; never leak the socket.
+      probe?.disconnect();
     }
   },
 };
